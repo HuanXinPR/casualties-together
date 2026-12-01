@@ -185,9 +185,9 @@ public static class DrillPod_OnUse_MultiplayerPatch {
 #endif
 
             OnUseRewritten(body, drel);
-            // if kit was already gone on host inventory, still force the pod working
             if (!drel.working) {
-                ForceRepairDrill(drel);
+                // 未扣到修复包时不得强行置为已修复，避免客机无耗材白嫖修舱
+                return;
             }
             ServerMain.Server_AnnounceSound(si.go.transform.position, "drillpodrepair", ServerMain.GetListOfClientIdsExceptThisAndHost(clientId));
 

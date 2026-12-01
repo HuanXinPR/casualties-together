@@ -302,7 +302,7 @@
   "casualtiestogether_rule_desc_SavePlayerState": "Recuerda el estado de salud de un jugador cuando se desconecte.",
   "casualtiestogether_rule_desc_SavePlayerInventory": "Conserva los objetos de un jugador desconectado para cuando vuelva. Si se desactiva, los jugadores soltarán sus objetos al desconectarse.",
   "casualtiestogether_rule_desc_SavePlayerPosition": "Jugadores que se hayan reconectado aparecerán en el mismo sitio en el que se desconectaron.",
-  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "Al iniciar una sesión de mapa debug, usa el sistema de guardado multijugador normal (leer y escribir mp_save). Si está desactivado, el mapa debug no lee ni escribe guardados.",
+  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "Activar esto activa el autoguardado, incluidos los inventarios de los jugadores entre sesiones. No recomendado para servidores o mapas personalizados. Se recomienda usar los comandos 'map debug save/load'.",
   "casualtiestogether_rule_desc_Permadeath": "Desactiva la reanimación al cambiar de capa y al reclutar mercaderes. Los comandos de trucos no se ven afectados.",
   "casualtiestogether_rule_desc_ReviveOnNextLevel": "Revive a todos los jugadores muertos al iniciar una nueva capa.",
   "casualtiestogether_rule_desc_ReviveFromTrader": "Permite \"reclutar\" mercaderes para revivir jugadores muertos.",
@@ -704,5 +704,17 @@
   "casualtiestogether_rule_name_UnchippedProximityChat": "Sin chip: chat solo por proximidad",
   "casualtiestogether_rule_name_VoicechatEnabled": "Activar chat de voz",
   "casualtiestogether_rule_name_VoicechatQuality": "Calidad del chat de voz",
-  "casualtiestogether_rule_name_sv_cheats": "Permitir comandos de trucos"
+  "casualtiestogether_rule_name_sv_cheats": "Permitir comandos de trucos",
+  "casualtiestogether_chip_chipped": "Con chip",
+  "casualtiestogether_chip_unchipped": "Sin chip",
+  "casualtiestogether_gameset_casualtiestogether_throwfriend": "MP Lanzar",
+  "casualtiestogether_setting_general_suppress_achievements": "Suprimir desbloqueo de logros",
+  "casualtiestogether_rule_name_ThrowFriends": "Lanzar compañeros",
+  "casualtiestogether_rule_desc_ThrowFriends": "Permite lanzar a los compañeros que llevas cargados (Yeet).",
+  "casualtiestogether_rule_name_RagdollImpact": "Impacto ragdoll",
+  "casualtiestogether_rule_desc_RagdollImpact": "Cuando un jugador está en estado ragdoll y se mueve más rápido que caminando, sus extremidades golpean a otros jugadores como cajas que caen. Milky golpea más suave y Dune más fuerte. Mantener pulsada la tecla de cargar te hace inmune para atraparlo sin peligro. Un jugador cargado no golpea a nadie hasta que lo sueltan.",
+  "casualtiestogether_rule_name_LobbyTimeoutSeconds": "Tiempo de espera de conexión",
+  "casualtiestogether_rule_desc_LobbyTimeoutSeconds": "Tiempo máximo (en segundos, 5-120) que Steam espera para la conexión inicial y el apretón de manos antes de agotar el tiempo. Auméntalo si los jugadores pierden la conexión al unirse.",
+  "casualtiestogether_rule_name_TeammateListDisabled": "Desactivar lista de compañeros",
+  "casualtiestogether_rule_desc_TeammateListDisabled": "Cuando está activado, nadie puede abrir la lista de compañeros, usar sus atajos de teclado ni ver sus números de ranura."
 }

@@ -31,9 +31,6 @@ namespace Together;
 public class HeaterMultiplayerRewrite : MonoBehaviour {
     Heater heater;
     static readonly List<NetBody> _near = new List<NetBody>();
-    static Heater[] _cached = System.Array.Empty<Heater>();
-    static float _nextScan;
-    static float _nextApply;
 
     void Awake() {
         heater = GetComponent<Heater>();
@@ -49,34 +46,24 @@ public class HeaterMultiplayerRewrite : MonoBehaviour {
         Apply(heater);
     }
 
-    // 结构空调常挂在子物体上，房主不在视野内时 OnWillRenderObject 永不触发，且区块休眠会关闭整个结构；
-    // 由此全局轮询兜底结算所有非激活/未挂载重写组件的温控源并同步给范围内玩家。
-    public static void Tick() {
-        if (!Net.IsRunning || !Net.IsServer) {
-            return;
+    // 只要范围内有玩家，供区块休眠逻辑判定保持该温控建筑唤醒，避免全场景定时扫描
+    internal static bool Occupied(GameObject go) {
+        if (!Net.IsRunning || go == null || !go.TryGetComponent(out Heater heater)) {
+            return false;
         }
-        if (!SharedMain.LocalWorldIsGenerated) {
-            return;
+        float radius = heater.maxDistance;
+        if (radius <= 0.01f) {
+            radius = 10f;
         }
-        float now = Time.unscaledTime;
-        if (now < _nextApply) {
-            return;
-        }
-        _nextApply = now + 0.5f;
-        if (now >= _nextScan) {
-            _cached = UnityEngine.Object.FindObjectsByType<Heater>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            _nextScan = now + 2f;
-        }
-        for (int i = 0; i < _cached.Length; i++) {
-            Heater heater = _cached[i];
-            if (heater == null) {
-                continue;
+        _near.Clear();
+        NetBody.GetBodiesInRadius(heater.transform.position, radius, _near);
+        for (int i = 0; i < _near.Count; i++) {
+            NetBody nb = _near[i];
+            if (nb != null && nb.body != null) {
+                return true;
             }
-            if (heater.gameObject.activeInHierarchy && heater.GetComponent<HeaterMultiplayerRewrite>() != null) {
-                continue;
-            }
-            Apply(heater);
         }
+        return false;
     }
 
     // 单机模式（!Net.IsRunning）下原版 Heater.OnWillRenderObject 未被拦截，此处必须提前返回，避免无 NetBody 时空刷 heater.lastTime 吞掉原版温控冷却
@@ -496,9 +483,19 @@ public class BaseSpecialStaticEntityTracker : UnityEngine.MonoBehaviour {
     }
 
     public static T GetAtPos<T>(Vector2 pos) where T : BaseSpecialStaticEntityTracker {
-        foreach (var item in UnityEngine.Object.FindObjectsOfType<T>()) {
-            if ((Vector2)(item.transform.position) == (Vector2)(pos)) {
-                return item;
+        if (typeof(T) == typeof(TrackerStaticCaveTicks)) {
+            for (int i = 0; i < TrackerStaticCaveTicks.Alive.Count; i++) {
+                TrackerStaticCaveTicks item = TrackerStaticCaveTicks.Alive[i];
+                if (item != null && (Vector2)item.transform.position == pos) {
+                    return item as T;
+                }
+            }
+            return null;
+        }
+        for (int i = 0; i < TrackerClimbableEntity.Alive.Count; i++) {
+            TrackerClimbableEntity item = TrackerClimbableEntity.Alive[i];
+            if (item is T match && (Vector2)item.transform.position == pos) {
+                return match;
             }
         }
         return null;
@@ -510,6 +507,17 @@ public class BaseSpecialStaticEntityTracker : UnityEngine.MonoBehaviour {
 
 
 public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
+    internal static readonly List<TrackerClimbableEntity> Alive = new List<TrackerClimbableEntity>();
+
+    void OnEnable() {
+        if (!Alive.Contains(this)) {
+            Alive.Add(this);
+        }
+    }
+
+    void OnDisable() {
+        Alive.Remove(this);
+    }
     public const string sandvine_new_id = "Special/sandvinerope";// originally "sandvine";
     public const string climbingropeextended_id = "climbingropeextended";
     public const string mushroomrope_new_id = "Special/mushroomrope";
@@ -638,7 +646,73 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
     public bool announce_reliable = true;
     readonly HashSet<ScavPlayer> _told = new();
     SpriteRenderer[] _sprites;
-    const float RopeSeeDistSqr = 64f * 64f;
+    GameObject _capTop;
+    GameObject _capBot;
+    internal static readonly List<BuildingEntity> Caps = new List<BuildingEntity>();
+
+    internal static void NoteCap(BuildingEntity build) {
+        if (build == null || !IsDecoration(build.gameObject)) {
+            return;
+        }
+        if (!Caps.Contains(build)) {
+            Caps.Add(build);
+        }
+    }
+
+    // 地形生成会把藤蔓/绳索端帽作为独立建筑生成在旁侧，与可攀爬本体无父子关系
+    internal static bool IsDecoration(GameObject go) {
+        if (go == null || !go.TryGetComponent(out BuildingEntity build))
+            return false;
+        if (go.GetComponent<Climbable>() != null)
+            return false;
+        string id = build.id;
+        if (id == "veintop" || id == "veinbottom" || id == "sandvine" || id == "sandvinehook" || id == "mushroomropeend")
+            return true;
+        string name = go.name;
+        return name != null && (name.StartsWith("veintop") || name.StartsWith("veinbottom") || name.StartsWith("sandvinehook") || name.StartsWith("mushroomropeend"));
+    }
+
+    // 客机上未挂载到房主确认绳索下的端帽属于本地世界生成残留，直接清理
+    internal static void SweepOrphanDecorations(bool force) {
+        if (!Net.IsClient || Net.IsServer)
+            return;
+        for (int i = Caps.Count - 1; i >= 0; i--) {
+            BuildingEntity build = Caps[i];
+            if (build == null) {
+                Caps.RemoveAt(i);
+                continue;
+            }
+            if (build.GetComponentInParent<TrackerClimbableEntity>() != null)
+                continue;
+            Caps.RemoveAt(i);
+            UnityEngine.Object.Destroy(build.gameObject);
+        }
+    }
+
+    static float SeeDistSqr() {
+        int chunk = WorldGeneration.CHUNKSIZE;
+        if (chunk < 1)
+            chunk = 64;
+        float dist = chunk * KrokV5Optimization.FixSimRange.WindowRadius;
+        return dist * dist;
+    }
+
+    // 客机与房主的世界生成坐标可能存在微小浮点偏移，用近邻匹配避免误判绳索不存在
+    internal static TrackerClimbableEntity FindNear(Vector2 pos) {
+        TrackerClimbableEntity best = null;
+        float bestSqr = 1f;
+        for (int i = 0; i < Alive.Count; i++) {
+            TrackerClimbableEntity item = Alive[i];
+            if (item == null)
+                continue;
+            float sqr = ((Vector2)item.transform.position - pos).sqrMagnitude;
+            if (sqr < bestSqr) {
+                bestSqr = sqr;
+                best = item;
+            }
+        }
+        return best;
+    }
 
     protected override bool WantsAnotherPass() {
         if (!Net.IsServer)
@@ -728,7 +802,8 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
 
     public override bool CheckDist(Vector2 pos) {
-
+        if (Net.IsClient)
+            SweepOrphanDecorations(false);
 
         var climbable = GetComponent<Climbable>();
         if (climbable == null) { // it may be sandvine begining and end decorations, i dont need to sync those
@@ -746,7 +821,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         int last = climbable.points.Count - 1;
         for (int i = 0; i < last; i++) {
             var closest = KM.v2getClosestPointOnLine(climbable.points[i], climbable.points[i + 1], pos);
-            if ((closest - pos).sqrMagnitude < RopeSeeDistSqr)
+            if ((closest - pos).sqrMagnitude < SeeDistSqr())
                 return true;
         }
         return false;
@@ -757,10 +832,10 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             _sprites = GetComponentsInChildren<SpriteRenderer>(true);
         for (int i = 0; i < _sprites.Length; i++) {
             var sprite = _sprites[i];
-            if (sprite != null && sprite.bounds.SqrDistance(pos) <= RopeSeeDistSqr)
+            if (sprite != null && sprite.bounds.SqrDistance(pos) <= SeeDistSqr())
                 return true;
         }
-        return ((Vector2)transform.position - pos).sqrMagnitude < RopeSeeDistSqr;
+        return ((Vector2)transform.position - pos).sqrMagnitude < SeeDistSqr();
     }
 
 
@@ -775,10 +850,11 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         log.warn($"Client_NoTheresNoRopeFuckOff {pos}");
 #endif
 
-        var sv = GetAtPos<TrackerClimbableEntity>(pos);
+        var sv = FindNear(pos);
         if (sv != null) {
             GameObject.Destroy(sv.gameObject);
         }
+        SweepOrphanDecorations(true);
     }
 
 
@@ -793,10 +869,11 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         reader.Get(out Vector2 rope_pos);
         reader.Get(out string rope_resourceid, true);
 
-        var rope = GetAtPos<TrackerClimbableEntity>(rope_pos);
+        var rope = FindNear(rope_pos);
         if (rope == null) {
             rope = UnityEngine.Object.Instantiate(Resources.Load(rope_resourceid), rope_pos, Quaternion.identity).GetOrAddComponent<TrackerClimbableEntity>();
         }// repeat 100 0 explode_player
+        rope.transform.position = rope_pos;
         rope.was_synced = true;
 
 
@@ -830,8 +907,51 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         }
 
         climbable.CalculateTotalLength();
+        rope.EnsureCaps();
+        SweepOrphanDecorations(false);
+    }
 
+    // 客机将端帽挂在已确认的绳索节点下，确保随绳索同步销毁而不留幽灵装饰
+    void EnsureCaps() {
+        if (!Net.IsClient || Net.IsServer)
+            return;
+        Climbable climb = GetComponent<Climbable>();
+        if (climb == null || climb.points == null || climb.points.Count < 2)
+            return;
+        Vector2 first = climb.points[0];
+        Vector2 last = climb.points[climb.points.Count - 1];
+        Vector2 floor = first.y <= last.y ? first : last;
+        Vector2 ceil = first.y <= last.y ? last : first;
+        if (is_veinloop) {
+            PlaceCap(ref _capTop, "Special/veintop", ceil + Vector2.down * 0.5f, false);
+            PlaceCap(ref _capBot, "Special/veinbottom", floor + Vector2.up * 0.5f, false);
+        } else if (is_sandvine) {
+            WorldGeneration world = WorldGeneration.world;
+            if (world == null)
+                return;
+            Vector2 hook = world.BlockToWorldPos(world.WorldToBlockPos(ceil - Vector2.up * 0.5f));
+            PlaceCap(ref _capTop, "Special/sandvinehook", hook, true);
+        } else if (is_mushroomrope) {
+            PlaceCap(ref _capBot, "Special/mushroomropeend", floor + Vector2.down * 0.5f, true);
+        }
+    }
 
+    void PlaceCap(ref GameObject cap, string resource, Vector2 worldPos, bool flip) {
+        if (cap == null) {
+            GameObject prefab = Resources.Load<GameObject>(resource);
+            if (prefab == null)
+                return;
+            cap = UnityEngine.Object.Instantiate(prefab, worldPos, Quaternion.identity, transform);
+            cap.transform.localScale = Vector3.one;
+            SpriteRenderer created = cap.GetComponent<SpriteRenderer>();
+            if (created != null && flip)
+                created.flipX = UnityEngine.Random.value > 0.5f;
+        }
+        cap.transform.position = worldPos;
+        SpriteRenderer ropeSprite = GetComponent<SpriteRenderer>();
+        SpriteRenderer capSprite = cap.GetComponent<SpriteRenderer>();
+        if (ropeSprite != null && capSprite != null)
+            capSprite.color = ropeSprite.color;
     }
 
 
@@ -846,7 +966,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         reader.Get(out Vector2 pos);
 
 
-        var thing = GetAtPos<TrackerClimbableEntity>(pos);
+        var thing = FindNear(pos);
         if (thing == null) {
             var writer = Net.CreateWriter(NetmsgId.CLIENT_NoTheresNoRopeFuckOff);
 
@@ -872,6 +992,17 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
 
 public class TrackerStaticCaveTicks : BaseSpecialStaticEntityTracker {
+    internal static readonly List<TrackerStaticCaveTicks> Alive = new List<TrackerStaticCaveTicks>();
+
+    void OnEnable() {
+        if (!Alive.Contains(this)) {
+            Alive.Add(this);
+        }
+    }
+
+    void OnDisable() {
+        Alive.Remove(this);
+    }
 
     void Awake() {
         REQ = (byte)NetmsgId.SERVER_Krokosha_CaveTicks_Tracker_request;
@@ -985,21 +1116,155 @@ internal static class BuildingEntity_CheckSeating_MultiplayerPatch {
     }
 }
 
+// 原版在放置陷阱时订阅 ChunkUpdated 监听，但联机接管后监听丢失且风扇仅在 OnWillRenderObject 内松脱
+internal static class TrapSupport {
+    static readonly FieldInfo FanDislodged = AccessTools.Field(typeof(FanTrap), "dislodged");
+    static readonly Collider2D[] Hits = new Collider2D[96];
+    static readonly HashSet<int> Seen = new HashSet<int>();
+
+    static readonly List<BuildingEntity> Pending = new List<BuildingEntity>();
+
+    internal static void OnBlockCleared(WorldGeneration world, Vector2Int pos) {
+        if (!Net.IsRunning || !Net.IsServer || world == null || world.generatingWorld || !world.worldExists)
+            return;
+        Vector2 center = world.BlockToWorldPos(pos);
+        Seen.Clear();
+        Pending.Clear();
+        int n = Physics2D.OverlapBoxNonAlloc(center + Vector2.up * 2f, new Vector2(6f, 16f), 0f, Hits);
+        for (int i = 0; i < n; i++) {
+            Collider2D hit = Hits[i];
+            Hits[i] = null;
+            if (hit == null)
+                continue;
+            Note(hit.GetComponentInParent<BuildingEntity>());
+        }
+        // 休眠区块中的陷阱碰撞体已关闭，补充扫描网络对象表确保支撑方块被挖掉时仍能触发脱落
+        Dictionary<GameObject, SyncInfo> registry = NetObjectRegistry.SyncRegistry;
+        if (registry != null) {
+            foreach (KeyValuePair<GameObject, SyncInfo> pair in registry) {
+                GameObject go = pair.Key;
+                if (go == null)
+                    continue;
+                Vector3 at = go.transform.position;
+                float dx = at.x - center.x;
+                float dy = at.y - center.y;
+                if (dx * dx + dy * dy > 81f)
+                    continue;
+                if (!go.TryGetComponent(out BuildingEntity building))
+                    continue;
+                Note(building);
+            }
+        }
+        for (int i = 0; i < Pending.Count; i++) {
+            BuildingEntity building = Pending[i];
+            if (building == null || building.GetHealth() < 0.5f)
+                continue;
+            if (!Supports(world, building, pos))
+                continue;
+            Release(building, pos);
+        }
+        Pending.Clear();
+    }
+
+    static void Note(BuildingEntity building) {
+        if (building == null || !Seen.Add(building.GetInstanceID()))
+            return;
+        if (!building.requireGround && building.GetComponent<FanTrap>() == null && building.GetComponent<StalactiteDropper>() == null)
+            return;
+        Pending.Add(building);
+    }
+
+    static bool Supports(WorldGeneration world, BuildingEntity building, Vector2Int pos) {
+        if (building.blockPlacedOn == pos)
+            return true;
+        Vector2 at = building.transform.position;
+        if (world.WorldToBlockPos(at) == pos)
+            return true;
+        if (world.WorldToBlockPos(at + Vector2.down * 0.51f) == pos)
+            return true;
+        if (world.WorldToBlockPos(at + Vector2.down * 1.01f) == pos)
+            return true;
+        if (world.WorldToBlockPos(at + Vector2.up * 0.51f) == pos)
+            return true;
+        if (world.WorldToBlockPos(at + Vector2.up * 1.01f) == pos)
+            return true;
+        if (building.blockPlacedOn == default)
+            return false;
+        int dx = building.blockPlacedOn.x - pos.x;
+        int dy = building.blockPlacedOn.y - pos.y;
+        return dx == 0 && dy >= -1 && dy <= 1;
+    }
+
+    static void Release(BuildingEntity building, Vector2Int pos) {
+        building.blockPlacedOn = pos;
+        if (building.TryGetComponent(out FanTrap fan)) {
+            DislodgeFan(fan);
+            return;
+        }
+        if (building.TryGetComponent(out StalactiteDropper stalactite)) {
+            stalactite.CheckSeating();
+            return;
+        }
+        if (!building.requireGround)
+            return;
+        building.CheckSeating();
+        if (building != null && building.GetHealth() >= 0.5f)
+            building.SetHealth(0f, true);
+    }
+
+    internal static void DislodgeFan(FanTrap fan) {
+        if (fan == null)
+            return;
+        if (FanDislodged != null)
+            FanDislodged.SetValue(fan, true);
+        Rigidbody2D rb = fan.GetComponent<Rigidbody2D>();
+        if (rb != null) {
+            rb.bodyType = RigidbodyType2D.Dynamic;
+            rb.mass = 20f;
+            rb.gravityScale = 1f;
+            rb.simulated = true;
+        }
+        if (fan.TryGetComponent(out BuildingEntity building))
+            building.ignoreBodyOptimize = false;
+    }
+
+    internal static bool FanIsLoose(BuildingEntity building) {
+        if (building == null || FanDislodged == null || !building.TryGetComponent(out FanTrap fan))
+            return false;
+        return (bool)FanDislodged.GetValue(fan);
+    }
+}
+
 [HarmonyPatch(typeof(BuildingEntity), nameof(BuildingEntity.Update))]
 public static class BuildingEntity_Update_MultiplayerPatch {
 
     static bool Prefix(BuildingEntity __instance, ref Vector3 __state) {
-        __state = new Vector3();
+        __state = default;
+        if (!Net.IsRunning || __instance == null)
+            return true;
+        Rigidbody2D rb = null;
+        if (!__instance.ignoreBodyOptimize) {
+            rb = BuildingRb(__instance);
+            if (rb != null && StaticCached(rb))
+                return false;
+        }
         // the server sends the destruction and loot; clients must not roll their own drops.
         // the skip used to drop the break particle, the dust, and AnimalDeath with them.
-        if (Net.IsRunning && Net.IsClient && __instance.GetHealth() < 0.5f) {
+        if (Net.IsClient && __instance.GetHealth() < 0.5f) {
             PlayDeathOnce(__instance);
             return false;
         }
+        // 松脱风扇继续走原版路径会被房主未渲染区块锁回 Static，需交由联机刚体优化接管
+        if (LooseFan(__instance, rb))
+            __instance.ignoreBodyOptimize = false;
         // 联机模式下在 Prefix 直接接管刚体休眠状态：若落入原版 Update，房主视野外区块渲染关闭会先置 Static 清零下落速度，导致远端掉落物卡在空中
-        if (Net.IsRunning && __instance != null && __instance.TryGetComponent(out Rigidbody2D rb) && !__instance.ignoreBodyOptimize) {
-            BuildingOptimization(rb);
-            return false;
+        if (!__instance.ignoreBodyOptimize) {
+            if (rb == null)
+                rb = BuildingRb(__instance);
+            if (rb != null) {
+                BuildingOptimization(rb);
+                return false;
+            }
         }
         return true;
     }
@@ -1045,11 +1310,51 @@ public static class BuildingEntity_Update_MultiplayerPatch {
             Object.Instantiate(Resources.Load("BloodExplosion"), pos, Quaternion.identity);
         }
     }
-    static void Postfix(BuildingEntity __instance) {
-        if (!Net.IsRunning)
+    sealed class SimSlot {
+        internal int Cx;
+        internal int Cy = int.MinValue;
+        internal int Gen = int.MinValue;
+        internal bool Dynamic;
+        internal bool Have;
+        internal bool FanKnown;
+        internal bool IsFan;
+    }
+
+    static readonly Dictionary<int, SimSlot> _sim = new Dictionary<int, SimSlot>();
+    static int _windowGen;
+    static AccessTools.FieldRef<BuildingEntity, Rigidbody2D> _buildingRb;
+
+    static Rigidbody2D BuildingRb(BuildingEntity building) {
+        if (_buildingRb == null)
+            _buildingRb = AccessTools.FieldRefAccess<BuildingEntity, Rigidbody2D>("rb");
+        return _buildingRb(building);
+    }
+
+    internal static int WindowGeneration => _windowGen;
+
+    internal static void NoteWindowMoved() {
+        _windowGen++;
+    }
+
+    static bool StaticCached(Rigidbody2D rb) {
+        if (WorldGeneration.world == null || !WorldGeneration.world.worldExists || Time.timeScale > 5f)
+            return false;
+        if (!_sim.TryGetValue(rb.GetInstanceID(), out SimSlot slot) || !slot.Have || slot.Dynamic || !slot.FanKnown || slot.IsFan)
+            return false;
+        return slot.Gen == _windowGen;
+    }
+
+    static bool LooseFan(BuildingEntity building, Rigidbody2D rb) {
+        if (rb != null && _sim.TryGetValue(rb.GetInstanceID(), out SimSlot slot) && slot.FanKnown && !slot.IsFan)
+            return false;
+        return TrapSupport.FanIsLoose(building);
+    }
+
+    static void LearnFan(SimSlot slot, Rigidbody2D rb) {
+        if (slot.FanKnown)
             return;
-        if (__instance != null)
-            ChunkSleep.Watch(__instance);
+        slot.FanKnown = true;
+        slot.IsFan = rb.TryGetComponent<FanTrap>(out _);
     }
 
     static void BuildingOptimization(Rigidbody2D rb) {
@@ -1062,7 +1367,28 @@ public static class BuildingEntity_Update_MultiplayerPatch {
             return;
         }
 
+        int id = rb.GetInstanceID();
+        Vector2Int chunk = ChunkStamp.ChunkOf(rb.position);
+        if (!_sim.TryGetValue(id, out SimSlot slot)) {
+            slot = new SimSlot();
+            _sim[id] = slot;
+        }
+        LearnFan(slot, rb);
+        if (slot.Have && slot.Cx == chunk.x && slot.Cy == chunk.y && slot.Gen == _windowGen) {
+            if (!slot.Dynamic)
+                return;
+            if (rb.bodyType != RigidbodyType2D.Dynamic)
+                rb.bodyType = RigidbodyType2D.Dynamic;
+            if (!rb.simulated)
+                rb.simulated = true;
+            return;
+        }
         bool inSimRange = SharedMain.WorldInSimRange(rb.position);
+        slot.Have = true;
+        slot.Cx = chunk.x;
+        slot.Cy = chunk.y;
+        slot.Gen = _windowGen;
+        slot.Dynamic = inSimRange;
         RigidbodyType2D want = inSimRange ? RigidbodyType2D.Dynamic : RigidbodyType2D.Static;
         if (rb.bodyType != want)
             rb.bodyType = want;
@@ -1101,8 +1427,9 @@ public static class BuildingEntity_CheckDamage_MultiplayerPatch {
 }
 #endif
 
-internal static class FullgameBodyOptimizeSkipPatch {
-    internal static bool ShouldMarkFreshDrop(BuildingEntity self) {
+// 供跨程序集 Transpiler 生成的 DMD 直接调用，必须保持 public
+public static class FullgameBodyOptimizeSkipPatch {
+    public static bool ShouldMarkFreshDrop(BuildingEntity self) {
         if (Net.IsRunning) {
             return true;
         }
@@ -1187,6 +1514,11 @@ public static class BuildingEntity_Start_MultiplayerPatch {
     static void Postfix(BuildingEntity __instance) {
         if (!Net.IsRunning) return;
 
+        if (SavesystemPatch.InDebugMap)
+            MapPoses.Capture(__instance);
+        TrackerClimbableEntity.NoteCap(__instance);
+        ChunkSleep.Watch(__instance);
+
         // 结构空调位于建筑子层级而非根节点，递归遍历所有子节点挂载 HeaterMultiplayerRewrite
         if (!AttachHeaterRewrites(__instance)) {
             // plants / AC may AddComponent<Heater> in their own Start after this postfix
@@ -1244,7 +1576,10 @@ public static class BuildingEntity_Start_MultiplayerPatch {
                 NetObjectRegistry.NewGO(__instance.gameObject);
         }
 
-
+#if FULLGAME
+        // 初始区块生成完成后统一扫描，此处承接运行期间房主动态生成的层级建筑
+        LayerBuildingStream.NoteSpawned(__instance);
+#endif
     }
 
     static bool AttachHeaterRewrites(BuildingEntity building) {
@@ -1267,6 +1602,89 @@ public static class BuildingEntity_Start_MultiplayerPatch {
     static IEnumerator AttachHeaterRewriteNextFrame(BuildingEntity building) {
         yield return null;
         AttachHeaterRewrites(building);
+    }
+}
+
+
+static class ClientSpiderBite {
+    const float Gap = 0.1f;
+    const float Reach = 1.5f;
+    static readonly Collider2D[] Hits = new Collider2D[8];
+    static readonly Dictionary<int, float> Sent = new Dictionary<int, float>();
+    static float _next;
+
+    internal static void Tick() {
+        if (!Net.IsRunning || Net.IsServer) {
+            return;
+        }
+        float now = Time.unscaledTime;
+        if (now < _next) {
+            return;
+        }
+        _next = now + Gap;
+        Body body = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+        if (body == null || !body.alive || !body.conscious) {
+            return;
+        }
+        int n = Physics2D.OverlapCircleNonAlloc(body.transform.position, Reach, Hits);
+        for (int i = 0; i < n; i++) {
+            Collider2D hit = Hits[i];
+            Hits[i] = null;
+            if (hit == null) {
+                continue;
+            }
+            SpiderHandler spider = hit.GetComponentInParent<SpiderHandler>();
+            if (spider == null || spider is SpiderHandlerTBE || spider.GetComponent<ElderThornbackBehaviour>() != null) {
+                continue;
+            }
+            int id = spider.GetInstanceID();
+            if (Sent.TryGetValue(id, out float at) && now < at) {
+                continue;
+            }
+            if (!spider.TryGetComponent(out SyncInfoGameObjectTracker tracker) || tracker.syncId == 0) {
+                continue;
+            }
+            Limb limb = Closest(body, spider.transform.position);
+            if (limb == null) {
+                continue;
+            }
+            Sent[id] = now + 0.5f;
+            Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_SpiderJustBitMeFuck, tracker.syncId, Util.GetLimbIndex(limb), false);
+        }
+    }
+
+    static Limb Closest(Body body, Vector3 at) {
+        Limb[] limbs = body.limbs;
+        if (limbs == null) {
+            return null;
+        }
+        Limb best = null;
+        float bestSqr = Reach * Reach;
+        for (int i = 0; i < limbs.Length; i++) {
+            Limb limb = limbs[i];
+            if (limb == null) {
+                continue;
+            }
+            float sqr = ((Vector2)limb.transform.position - (Vector2)at).sqrMagnitude;
+            if (sqr < bestSqr) {
+                bestSqr = sqr;
+                best = limb;
+            }
+        }
+        return best;
+    }
+}
+
+[HarmonyPatch(typeof(SpiderHandler), "Update")]
+static class SpiderHandler_Update_ClientOff {
+    static bool Prefix(SpiderHandler __instance) {
+        if (!Net.IsRunning || Net.IsServer) {
+            return true;
+        }
+        if (__instance is SpiderHandlerTBE || __instance.GetComponent<ElderThornbackBehaviour>() != null) {
+            return true;
+        }
+        return false;
     }
 }
 
@@ -1455,7 +1873,7 @@ public class TrackerSpiderHandler : BaseComponentTracker<SpiderHandler> {
         // make the exp thing apply to all players
         foreach (var item in NetBody.GetBodiesInRadius(og.transform.position, 32f)) {
             if (!Util.IsBodyLocal(item.body)) {// playerCamera.main.body already gets the exp
-                item.body.skills.AddExp(1, og.maxHealth / 100f);
+                SkillSync.HostGrant(item.body, 1, og.maxHealth / 100f);
             }
         }
     }
@@ -1544,6 +1962,10 @@ internal class ScavMPBuildingSynchronizer : CasualtiesTogetherSingleton {
 internal sealed class KeepForJoiners : MonoBehaviour {
 }
 
+// 标记层级生成的炮塔、巢穴与货运蓝心，使远距清理保留其网络注册
+internal sealed class LayerPlaced : MonoBehaviour {
+}
+
 #if FULLGAME
 internal static class LayerBuildingStream {
     internal static void HostRegister() {
@@ -1558,9 +1980,10 @@ internal static class LayerBuildingStream {
             if (guns[i] == null)
                 continue;
             BuildingEntity gunBuild = guns[i].GetComponent<BuildingEntity>();
-            if (gunBuild != null && string.IsNullOrEmpty(gunBuild.id))
-                gunBuild.id = "ceilingturret";
-            Try(gunBuild, true);
+            if (gunBuild == null)
+                gunBuild = guns[i].GetComponentInParent<BuildingEntity>();
+            StampTurret(guns[i], gunBuild);
+            Try(gunBuild, false);
         }
 
         BloodSuckerScript[] dens = UnityEngine.Object.FindObjectsOfType<BloodSuckerScript>(true);
@@ -1568,12 +1991,50 @@ internal static class LayerBuildingStream {
             BuildingEntity den = BuildingOf(dens[i]);
             if (den != null && string.IsNullOrEmpty(den.id))
                 den.id = "bloodsuckerden";
-            Try(den, true);
+            Try(den, false);
         }
 
         BlueHeart[] hearts = UnityEngine.Object.FindObjectsOfType<BlueHeart>(true);
         for (int i = 0; i < hearts.Length; i++)
-            Try(BuildingOf(hearts[i]), false);
+            Try(BuildingOf(hearts[i]), true);
+    }
+
+    internal static void NoteSpawned(BuildingEntity build) {
+        if (!Net.IsRunning || !Net.IsServer || build == null)
+            return;
+        WorldGeneration world = WorldGeneration.world;
+        if (world == null || !world.worldExists || world.generatingWorld)
+            return;
+        CeilingTurret gun = build.GetComponent<CeilingTurret>();
+        if (gun == null)
+            gun = build.GetComponentInChildren<CeilingTurret>(true);
+        if (gun != null) {
+            StampTurret(gun, build);
+            Try(build, false);
+            return;
+        }
+        if (build.GetComponent<BloodSuckerScript>() != null || build.GetComponentInChildren<BloodSuckerScript>(true) != null) {
+            if (string.IsNullOrEmpty(build.id))
+                build.id = "bloodsuckerden";
+            Try(build, false);
+            return;
+        }
+        if (build.GetComponent<BlueHeart>() != null || build.GetComponentInChildren<BlueHeart>(true) != null)
+            Try(build, true);
+    }
+
+    // 实验室窄版炮塔嵌套在结构内且建筑 id 为空，若误标宽版 id 会导致客机加载错预制体
+    static void StampTurret(CeilingTurret gun, BuildingEntity build) {
+        if (build == null)
+            return;
+        string name = gun != null ? gun.gameObject.name : null;
+        bool slim = gun != null && gun.alwaysSee;
+        if (!slim && name != null && name.StartsWith("ceilingturretslim"))
+            slim = true;
+        if (slim)
+            build.id = "ceilingturretslim";
+        else if (string.IsNullOrEmpty(build.id))
+            build.id = "ceilingturret";
     }
 
     static BuildingEntity BuildingOf(Component part) {
@@ -1585,18 +2046,17 @@ internal static class LayerBuildingStream {
         return build;
     }
 
-    static void Try(BuildingEntity build, bool nearOnly) {
+    static void Try(BuildingEntity build, bool keepForJoiners) {
         if (build == null || build.gameObject == null)
             return;
         if (string.IsNullOrEmpty(build.id))
             return;
         if (NetObjectRegistry.ObjectShouldNotBeSynced(build.gameObject))
             return;
-        if (!nearOnly)
+        build.gameObject.GetOrAddComponent<LayerPlaced>();
+        if (keepForJoiners)
             build.gameObject.GetOrAddComponent<KeepForJoiners>();
         if (NetObjectRegistry.IsRegistered(build.gameObject))
-            return;
-        if (nearOnly && !SharedMain.WorldInSimRange(build.transform.position))
             return;
         NetObjectRegistry.NewGO(build.gameObject);
     }

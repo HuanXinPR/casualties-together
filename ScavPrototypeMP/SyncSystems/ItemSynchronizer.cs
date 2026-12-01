@@ -25,23 +25,67 @@ namespace Together;
 
 
 public class ItemDespawnerIfUntouched : MonoBehaviour {
-    void Awake() {
-
-    }
-
     public float despawntime = 60;
     float timer = 0;
+    bool parked;
+
     void Update() {
-        if (Multiplayer.IsNetworkActiveAndIsClient() || transform.parent != null) { // is in a container or inventory
+        if (!parked) {
+            parked = true;
+            UntouchedDespawn.Note(this);
+        }
+        enabled = false;
+    }
+
+    internal void Accrue(float dt) {
+        if (Multiplayer.IsNetworkActiveAndIsClient() || transform.parent != null) {
             timer = 0;
             return;
         }
-
-        timer += Time.deltaTime;
-
+        timer += dt;
         if (timer > despawntime) {
             timer = -1f;
             NetObjectRegistry.SafeDestroyObject(gameObject);
+        }
+    }
+}
+
+// 统一每秒轮询一次，单物品 Update 注册后立即停用组件以降低每帧开销
+static class UntouchedDespawn {
+    static readonly List<ItemDespawnerIfUntouched> Live = new List<ItemDespawnerIfUntouched>();
+    static float _nextReal;
+    static float _lastGame;
+
+    internal static void Note(ItemDespawnerIfUntouched item) {
+        if (item == null)
+            return;
+        Live.Add(item);
+    }
+
+    internal static void Tick() {
+        if (Live.Count == 0 || Multiplayer.IsNetworkActiveAndIsClient())
+            return;
+        float real = Time.unscaledTime;
+        float game = Time.time;
+        if (_nextReal == 0f) {
+            _nextReal = real + 1f;
+            _lastGame = game;
+            return;
+        }
+        if (real < _nextReal)
+            return;
+        _nextReal = real + 1f;
+        float dt = game - _lastGame;
+        _lastGame = game;
+        if (dt < 0f)
+            dt = 0f;
+        for (int i = Live.Count - 1; i >= 0; i--) {
+            ItemDespawnerIfUntouched item = Live[i];
+            if (item == null) {
+                Live.RemoveAt(i);
+                continue;
+            }
+            item.Accrue(dt);
         }
     }
 }
@@ -71,6 +115,7 @@ static class GravBagBoom {
 [HarmonyPatch(typeof(CustomItemBehaviour), nameof(CustomItemBehaviour.Update))]
 public static class CustomItemBehaviour_Update_MultiplayerPatch {
     static float last_zoomtime = 0;
+    static int _centrifugeLogs;
 
     public static bool Prefix(CustomItemBehaviour __instance) {
         if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
@@ -121,8 +166,17 @@ public static class CustomItemBehaviour_Update_MultiplayerPatch {
                         UnityEngine.Object.Destroy(item.gameObject);
                 }
                 return false;
+            } else if (item.id == "liquidcentrifuge" && Net.IsClient && !Net.IsServer) {
+                // 客机刚收到离心机时 data 可能未初始化或首槽非 float，补默认计时值防止原版强转抛异常
+                object[] spin = __instance.data;
+                if (spin == null || spin.Length == 0 || !(spin[0] is float)) {
+                    __instance.data = new object[] { 0f };
+                    if (_centrifugeLogs < 6) {
+                        _centrifugeLogs++;
+                        Plugin.log.LogWarning("[centrifuge] client timer missing");
+                    }
+                }
             }
-            // btw campfire is okay, its checks only the local player always which unintendedly does what i want it to
         }
         return true;
     }
@@ -248,10 +302,21 @@ public static class Item_Update_MultiplayerPatch {
         if (Net.IsClient && (__instance.Stats is not null) && __instance.Stats.destroyAtZeroCondition && (__instance.condition <= 0f) && NetObjectRegistry.IsRegistered(__instance.gameObject)) {
             return false;
         }
+        // 已持有或在背包内且无腐烂、不可沾湿的物品，原版 Update 其余逻辑仅做范围判定，联机下直接跳过
+        if (Net.IsRunning && IdleCarried(__instance))
+            return false;
         return true;
     }
 
+    static bool IdleCarried(Item item) {
+        if (item == null || item.transform.parent == null || item.canGetWet)
+            return false;
+        return item.Stats == null || item.Stats.rotSpeed == 0f;
+    }
+
     static void Postfix(Item __instance) {
+        if (Net.IsRunning)
+            HeldSeat.NoteParent(__instance);
         if (__instance != null)
             ChunkSleep.Watch(__instance);
         if (__instance != null)
@@ -271,7 +336,7 @@ public static class Item_Update_MultiplayerPatch {
                 // stock wets from OnWillRenderObject, which this build skips. the view flag
                 // used to be required here, so a torch outside the host camera never got wet
                 // and the host condition put the client's flame back on.
-                if (TorchWet.InWetLiquid(__instance) && __instance.canGetWet) {
+                if (__instance.canGetWet && TorchWet.InWetLiquid(__instance)) {
                     __instance.wetTime = Time.time;
                     if (__instance.id == "torch") {
                         if (Net.IsServer)
@@ -299,9 +364,11 @@ public static class Item_Update_MultiplayerPatch {
 
         int i = 0;
 
-        while (!(codes[i].ToString().Contains("get_enabled") && codes[i].opcode == OpCodes.Callvirt && codes[i].ToString().Contains("Renderer"))) { // find the end of that chunk finder
+        while (i < codes.Count && !(codes[i].ToString().Contains("get_enabled") && codes[i].opcode == OpCodes.Callvirt && codes[i].ToString().Contains("Renderer"))) {
             i++;
         }
+        if (i >= codes.Count)
+            return codes;
         i++;
 #if DEBUG
         Plugin.log.LogWarning($"TRANSPILER: Item_Update TRANSPILER get_enabled found at {i}"); // should be 9
@@ -318,10 +385,7 @@ public static class Item_Update_MultiplayerPatch {
         //call	bool [KrokoshaCasualtiesMP]KrokoshaCasualtiesMP.SharedMain::MPinSimRange(valuetype [UnityEngine.CoreModule]UnityEngine.Vector2)
 
         newInstructions.Add(new CodeInstruction(OpCodes.Ldarg_0));
-        newInstructions.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(UnityEngine.Component), "get_transform")));
-        newInstructions.Add(new CodeInstruction(OpCodes.Callvirt, AccessTools.Method(typeof(UnityEngine.Transform), "get_position")));
-        newInstructions.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(UnityEngine.Vector2), "op_Implicit", new Type[] { typeof(UnityEngine.Vector3) })));
-        newInstructions.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(SharedMain), nameof(SharedMain.WorldInSimRange))));
+        newInstructions.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(ItemSimRange), nameof(ItemSimRange.Query))));
 
 
 #if DEBUG
@@ -352,12 +416,72 @@ public static class Item_Update_MultiplayerPatch {
 
 }
 
+// 每帧每区块仅评估一次 WorldInSimRange，静止物品在模拟窗口未迁移前直接复用缓存结果（跨程序集 DMD 调用需 public）
+public static class ItemSimRange {
+    sealed class Slot {
+        internal Item Item;
+        internal int Cx;
+        internal int Cy;
+        internal int Gen = int.MinValue;
+        internal int Qx;
+        internal int Qy;
+        internal bool In;
+        internal bool Have;
+    }
+
+    static readonly Dictionary<int, Slot> ByItem = new Dictionary<int, Slot>();
+    static readonly Dictionary<long, bool> ByChunk = new Dictionary<long, bool>();
+    static int _frame = -1;
+
+    public static bool Query(Item item) {
+        if (item == null)
+            return false;
+        Vector2 pos = item.transform.position;
+        Vector2Int chunk = ChunkStamp.ChunkOf(pos);
+        int gen = BuildingEntity_Update_MultiplayerPatch.WindowGeneration;
+        bool cpu = CpuAdvConfig.Enabled != null && CpuAdvConfig.Enabled.Value;
+        int qx = cpu ? (int)Mathf.Floor(pos.x) : 0;
+        int qy = cpu ? (int)Mathf.Floor(pos.y) : 0;
+        int id = item.GetInstanceID();
+        if (ByItem.TryGetValue(id, out Slot slot) && slot.Have && slot.Item == item && slot.Cx == chunk.x && slot.Cy == chunk.y && slot.Gen == gen && (!cpu || (slot.Qx == qx && slot.Qy == qy)))
+            return slot.In;
+
+        int frame = Time.frameCount;
+        if (_frame != frame) {
+            _frame = frame;
+            ByChunk.Clear();
+        }
+        long key = ChunkStamp.Pack(chunk);
+        bool inRange;
+        if (!cpu && ByChunk.TryGetValue(key, out inRange)) {
+        } else {
+            inRange = SharedMain.WorldInSimRange(pos);
+            if (!cpu)
+                ByChunk[key] = inRange;
+        }
+        if (slot == null || slot.Item != item) {
+            slot = new Slot();
+            ByItem[id] = slot;
+        }
+        slot.Item = item;
+        slot.Have = true;
+        slot.Cx = chunk.x;
+        slot.Cy = chunk.y;
+        slot.Gen = gen;
+        slot.Qx = qx;
+        slot.Qy = qy;
+        slot.In = inRange;
+        return inRange;
+    }
+}
+
 // a client standing in water can be outside the host's awake chunks. the host copy then
 // never drains, and the next packet lights the client's torch again. the client reports
 // the torch, the host drains it, and a client who can see the water does not take a higher condition.
 static class TorchWet {
     static readonly Dictionary<int, Item> Noted = new Dictionary<int, Item>();
     static readonly Dictionary<int, float> NextReport = new Dictionary<int, float>();
+    static readonly Dictionary<int, float> SentCondition = new Dictionary<int, float>();
     static readonly List<int> Drop = new List<int>();
 
     [CTPostInit]
@@ -425,12 +549,19 @@ static class TorchWet {
             if (item.gameObject.activeInHierarchy || item.condition <= 0f)
                 continue;
             item.condition = Mathf.Max(0f, item.condition - dt);
-            if (NetObjectRegistry.TryGetSyncInfo(item, out SyncInfo si) && si != null && !si.IsDestroyed)
-                si.WriteObjectIntoPacket();
+            if (!NetObjectRegistry.TryGetSyncInfo(item, out SyncInfo si) || si == null || si.IsDestroyed)
+                continue;
+            int id = pair.Key;
+            bool due = !SentCondition.TryGetValue(id, out float sent) || sent - item.condition >= 0.05f || item.condition <= 0f;
+            if (!due)
+                continue;
+            SentCondition[id] = item.condition;
+            si.WriteObjectIntoPacket();
         }
         for (int i = 0; i < Drop.Count; i++) {
             Noted.Remove(Drop[i]);
             NextReport.Remove(Drop[i]);
+            SentCondition.Remove(Drop[i]);
         }
     }
 }
@@ -458,6 +589,8 @@ static class Item_HandleDecay_MultiplayerPatch {
         if (Net.IsClient && (__instance is not null) && NetObjectRegistry.IsRegistered(__instance.gameObject)) {
             return false;
         }
+        if (__instance.Stats == null || __instance.Stats.rotSpeed == 0f)
+            return false;
 
         float decMultiplier = __instance.decayMultiplier * (__instance.isWet ? 6f : 1f) * WorldGeneration.globalDecayRate;
         if ((__instance.Stats.decayInfo & (byte)ItemInfo.DecayType.NoDecayWithoutContainerItem) != 0 && __instance.cont.itemCount == 0) {
@@ -710,13 +843,13 @@ public static class Item_SetupItems_Listener {
                         } else {
                             if (!epda.hasBeenRead) {
                                 epda.hasBeenRead = true;
-                                body.skills.AddExp(2, 35f);
+                                SkillSync.HostGrant(body, 2, 35f);
                             }
                         }
                         var data = item.GetComponent<AnyDataContainerComponent>();
                         if (data.WasntTouched("hasBeenRead" + body.GetInstanceID())) {
                             epda.hasBeenRead = true;
-                            body.skills.AddExp(2, 35f);
+                            SkillSync.HostGrant(body, 2, 35f);
                         }
                     }
 
@@ -774,7 +907,9 @@ public static class Item_SetupItems_Listener {
         //OG: Item.SetupItems       V6.1
         Item.GlobalItems["blueprint"].useAction = delegate (Body body, Item item) {
             item.condition = 0f;
-            body.skills.AddExp(2, 30f);
+            // 客机与房主都会执行 useAction，仅单机或房主侧结算一次经验，避免客机先乘倍率后再被房主重复叠加
+            if (!Net.IsRunning || Net.IsServer)
+                SkillSync.HostGrant(body, 2, 30f);
             var recipeindex = item.GetComponent<BlueprintScript>().recipeIndex;
             Recipe recipe = Recipes.recipes[recipeindex];
             if (Net.IsRunning) {
@@ -1187,8 +1322,8 @@ public static class PlayerCamera_TryPerformInventoryAction_MultiplayerPatch {
                     __result = true;
                     return false;
                 }
-                // nothing moved. still finish combine and the slot here, so the original unload-first branch does not run.
-                __result = FinishSlotOrCombine(__instance, component, item);
+                // 袋内物品都装不下时，与原版一致返回 true 让袋子继续留在手中
+                __result = true;
                 return false;
             }
 
@@ -1231,33 +1366,6 @@ public static class PlayerCamera_TryPerformInventoryAction_MultiplayerPatch {
                 any = true;
         }
         return any;
-    }
-
-    // the tail of TryPerformInventoryAction, after a bag pour that moved nothing.
-    static bool FinishSlotOrCombine(PlayerCamera cam, InvButton button, Item under) {
-        Item drag = cam.dragItem;
-        if ((bool)under && cam.body.CanCombine(under, drag)) {
-            cam.body.CombineItems(under, drag);
-            return true;
-        }
-        if (!button.isBody)
-            return false;
-        if (drag.Stats.wearable && !drag.Stats.wearableCanBeHeld) {
-            cam.DoAlert(Locale.GetOther("alertpickupwearable"));
-            return true;
-        }
-        if (cam.body.HoldingItem(button.slot) && cam.body.HoldingItem(drag)) {
-            cam.body.SwapSlots(button.slot, cam.body.SlotOf(drag));
-            button.transform.localScale = Vector3.one * 1.5f;
-        } else {
-            if (cam.body.HoldingItem(drag))
-                cam.body.DropItem(drag);
-            if (cam.body.HoldingItem(button.slot))
-                cam.body.DropItem(button.slot);
-            cam.body.PickUpItem(drag, button.slot);
-            button.transform.localScale = Vector3.one * 1.5f;
-        }
-        return true;
     }
 
 
@@ -1747,6 +1855,12 @@ static class Body_DropItem_MultiplayerPatch {
         // a body that was not holding it did not drop it. publishing that as this player's move checks the wrong person.
         if (__state && __instance != null && __instance.IsBodyLocal())
             MoveCommit.SubmitLive(item);
+        // 点按丢弃后切为连续碰撞并保活所在区块，避免高速穿地或落入休眠区块卡住
+        if (item != null && item.transform.parent == null) {
+            if (item.rb != null)
+                item.rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
+            SimKeep.Arm(item.gameObject);
+        }
     }
 }
 

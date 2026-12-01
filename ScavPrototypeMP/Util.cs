@@ -1146,6 +1146,12 @@ public static class Util {
         if (Net.IsRunning && WorldMP.RunUnchippedLock.Locked && !Multiplayer.rules.UnchippedIsIndividual) {
             return WorldMP.RunUnchippedLock.GlobalUnchipped;
         }
+        if (Net.IsRunning && Multiplayer.rules.UnchippedIsIndividual) {
+            ScavPlayer local = ScavPlayer.LocalPlayer;
+            if (local != null && (local.body != null || Util.IsInWorld())) {
+                return local.IsUnchipped();
+            }
+        }
         if (Util.IsInWorld()) {
             return WorldGeneration.unchipped;
         }
@@ -1313,6 +1319,23 @@ public static class Util {
     }
 
 
+    // handoffs (give, feed) need this again when the prompt is answered, not only when it opens.
+    public static bool CanHandOff(Body who, Body target, out string denyKey) {
+        denyKey = "plr_too_far";
+        if (who == null || target == null) {
+            return false;
+        }
+        if (!KM.DistanceCheck(who.transform.position, target.transform.position, SharedMain.max_player_interaction_distance)) {
+            return false;
+        }
+        if (!AccurateRaycastInteractionCheckObstruction(who, target, false)) {
+            denyKey = "interact_obstructed";
+            return false;
+        }
+        denyKey = null;
+        return true;
+    }
+
     public static bool DoFullInteractionCheck(Body who, Body target, bool do_effect, float distance = 9f, bool check_obstruction = true) {
         if (who == target) {
             return true;
@@ -1405,6 +1428,10 @@ public static class Util {
             if (world == null) {
                 return p;
             }
+            // a point saved with this level replaces the generated landing.
+            if (WorldSpawn.Applies(world)) {
+                return WorldSpawn.Pos;
+            }
             if (world.biomeOverride == WorldGeneration.OverrideSceneType.Tutorial) {
                 return GameObject.Find("TUTORIALSPAWN").transform.position;
             }
@@ -1416,6 +1443,16 @@ public static class Util {
             if (world.biomeDepth == 10) {
                 return AscentSpawn(world);
             }
+            // where we must reach: the top chunk is solid crust or a gap, so the
+            // top-row landing is inside rock or in the air above it.
+            if (world.biomeDepth == 9) {
+                return WwmrSpawn(world, x);
+            }
+            // the debug map is a built scene. the top block row is sky, so TopRowSpawn
+            // parks everyone there. stock walks colliders from the ceiling down to the floor.
+            if (world.biomeOverride == WorldGeneration.OverrideSceneType.Debug) {
+                return DebugMapSpawn(world, x, b);
+            }
             // every other layer stays in the top chunk row. a physics walk kept going
             // through unbuilt chunks and stopped inside the mantle on where we must reach.
             p = TopRowSpawn(world, x);
@@ -1425,13 +1462,106 @@ public static class Util {
         return p;
     }
 
+    static Vector2 DebugMapSpawn(WorldGeneration world, float x, Body body) {
+        int mask = LayerMask.GetMask("Ground");
+        Vector2 size = body != null ? body.origColSize : Vector2.one;
+        if (size.sqrMagnitude < 0.01f) {
+            size = Vector2.one;
+        }
+        bool air = false;
+        float halfH = world.halfHeight;
+        int steps = (int)world.height;
+        if (steps < 1) {
+            steps = (int)(halfH * 2f);
+        }
+        for (int i = 0; i < steps; i++) {
+            Vector2 pos = new Vector2(x, halfH - i);
+            bool blocked = Physics2D.OverlapBox(pos, size, 0f, mask);
+            if (!blocked) {
+                air = true;
+                continue;
+            }
+            if (air) {
+                return pos;
+            }
+        }
+        return new Vector2(x, 0f);
+    }
+
+    static Vector2 WwmrSpawn(WorldGeneration world, float x) {
+        int width = (int)world.width;
+        int bx = BlockX(world, x, width);
+        for (int dx = 0; dx <= 6; dx++) {
+            int step = dx == 0 ? 0 : dx;
+            for (int dir = -1; dir <= 1; dir += 2) {
+                if (dx == 0 && dir > 0) {
+                    break;
+                }
+                int tryX = bx + step * dir;
+                if (tryX < 0 || tryX >= width) {
+                    continue;
+                }
+                if (TryWwmrColumn(world, tryX, 4, out Vector2 pos) || TryWwmrColumn(world, tryX, 2, out pos)) {
+                    return pos;
+                }
+            }
+        }
+        return TopRowSpawn(world, x);
+    }
+
+    // first solid under enough air, skipping mantle and heated rock. stand in the air cell above it.
+    static bool TryWwmrColumn(WorldGeneration world, int bx, int headroom, out Vector2 pos) {
+        pos = default;
+        int height = (int)world.height;
+        int air = 0;
+        for (int y = height - 1; y >= 1; y--) {
+            ushort block = world.GetBlock(new Vector2Int(bx, y));
+            if (block == 0) {
+                air++;
+                continue;
+            }
+            if (air < headroom || block == 36 || block == 39) {
+                air = 0;
+                continue;
+            }
+            int stand = y + 1;
+            if (world.GetBlock(new Vector2Int(bx, stand)) != 0) {
+                air = 0;
+                continue;
+            }
+            if (SpawnHazard(world, bx, y, stand)) {
+                air = 0;
+                continue;
+            }
+            PaintSpawnChunk(world, bx, stand, ChunkSize());
+            pos = world.BlockToWorldPos(new Vector2Int(bx, stand));
+            return true;
+        }
+        return false;
+    }
+
     static Vector2 TopRowSpawn(WorldGeneration world, float x) {
+        int width = (int)world.width;
+        int bx = BlockX(world, x, width);
+        for (int dx = 0; dx <= 24; dx++) {
+            for (int dir = -1; dir <= 1; dir += 2) {
+                if (dx == 0 && dir > 0) {
+                    break;
+                }
+                int tryX = bx + dx * dir;
+                if (tryX < 0 || tryX >= width) {
+                    continue;
+                }
+                // air above a real floor, not the crust and not a pit or a magma cell.
+                if (TryWwmrColumn(world, tryX, 3, out Vector2 pos)) {
+                    return pos;
+                }
+            }
+        }
         int size = ChunkSize();
         int height = (int)world.height;
-        int width = (int)world.width;
         int top = height - 1;
         int row = top - (top % size);
-        int bx = BlockX(world, x, width);
         bool air = false;
         for (int y = top; y >= row; y--) {
             ushort block = world.GetBlock(new Vector2Int(bx, y));
@@ -1439,18 +1569,73 @@ public static class Util {
                 air = true;
                 continue;
             }
-            if (!air) {
+            if (!air || block == 36 || block == 39) {
                 continue;
             }
+            int head = 0;
+            for (int a = 1; a <= 3; a++) {
+                if (y + a >= height || world.GetBlock(new Vector2Int(bx, y + a)) != 0)
+                    break;
+                head++;
+            }
+            if (head < 3 || SpawnHazard(world, bx, y, y + 1))
+                continue;
             PaintSpawnChunk(world, bx, y + 1, size);
             return world.BlockToWorldPos(new Vector2Int(bx, y + 1));
         }
-        int hang = top - 2;
-        if (hang < row) {
-            hang = row;
+        return CarveDrop(world, bx);
+    }
+
+    // no open floor in reach. cut a shaft of air above the first real block so the body is not inside rock or over a pit.
+    static Vector2 CarveDrop(WorldGeneration world, int bx) {
+        int height = (int)world.height;
+        int floor = 1;
+        for (int y = height - 2; y >= 1; y--) {
+            ushort block = world.GetBlock(new Vector2Int(bx, y));
+            if (block != 0 && block != 36 && block != 39) {
+                floor = y;
+                break;
+            }
         }
-        PaintSpawnChunk(world, bx, hang, size);
-        return world.BlockToWorldPos(new Vector2Int(bx, hang));
+        int stand = floor + 1;
+        int size = ChunkSize();
+        for (int i = 0; i < 4; i++) {
+            int y = stand + i;
+            if (y >= height)
+                break;
+            Vector2Int cell = new Vector2Int(bx, y);
+            if (world.GetBlock(cell) != 0)
+                world.SetBlock(cell, 0);
+            if (FluidManager.main != null)
+                FluidManager.main.SetLiquid(world.BlockToWorldPos(cell), 0);
+        }
+        PaintSpawnChunk(world, bx, stand, size);
+        return world.BlockToWorldPos(new Vector2Int(bx, stand));
+    }
+
+    static bool SpawnHazard(WorldGeneration world, int bx, int floor, int stand) {
+        if (FluidManager.main != null) {
+            Vector2 floorPos = world.BlockToWorldPos(new Vector2Int(bx, floor));
+            Vector2 standPos = world.BlockToWorldPos(new Vector2Int(bx, stand));
+            if (FluidManager.main.GetLiquid(floorPos) != 0 || FluidManager.main.GetLiquid(standPos) != 0)
+                return true;
+        }
+        Vector2 at = world.BlockToWorldPos(new Vector2Int(bx, stand));
+        Collider2D[] hits = Physics2D.OverlapCircleAll(at, 2.5f);
+        for (int i = 0; i < hits.Length; i++) {
+            Collider2D col = hits[i];
+            if (col == null)
+                continue;
+            if (col.GetComponentInParent<BearTrap>() != null
+                || col.GetComponentInParent<SpikeStabberScript>() != null
+                || col.GetComponentInParent<GeyserScript>() != null
+                || col.GetComponentInParent<SawbladeScript>() != null
+                || col.GetComponentInParent<CoilScript>() != null
+                || col.GetComponentInParent<GunmineScript>() != null
+                || col.GetComponentInParent<StalactiteDropper>() != null)
+                return true;
+        }
+        return false;
     }
 
     static Vector2 AscentSpawn(WorldGeneration world) {
@@ -1607,67 +1792,102 @@ public static class Util {
 
 
 
-    // i don't know how this works, or if it works
+    // a full heal brings missing limbs back. it must not ragdoll the body or rewrite
+    // the torso, or the head hinge is cleared and the next ragdoll lets it roll away.
     public static void RegrowAllLimbs(this Body body) {
-        if (body.IsAnyLimbMissing()) {
-
-            var ogbodypos = body.transform.position;
-
-            var wasstanding = body.standing;
-
-            if (!body.isRight) {
-                body.ForceSwitchDir();
+        if (body == null || body.limbs == null || !body.IsAnyLimbMissing()) {
+            return;
+        }
+        Vector3 og = body.transform.position;
+        bool standing = body.standing;
+        for (int i = 0; i < body.limbs.Length; i++) {
+            Limb limb = body.limbs[i];
+            if (limb == null || !limb.dismembered) {
+                continue;
             }
-            body.Ragdoll();
+            limb.dismembered = false;
+            limb.gameObject.SetActive(true);
+            RestoreDetachedLimb(limb);
+        }
+        IgnoreOwnLimbCollisions(body);
+        RebindLimbHinges(body);
+        body.transform.position = og;
+        if (standing && !body.standing) {
+            body.ForceStand();
+        }
+    }
 
-
-            var a = body.GetComponentsInChildren<ClientMain.SavedHingeJointState>(true);
-
-            foreach (var item in a) {
-
-                item.transform.localPosition = item.a;
-                item.transform.localRotation = item.b;
-
-                item.connectedBody.transform.localPosition = item.aa;
-
-                var euler_with_reference = item.bb.eulerAngles;
-                euler_with_reference.z = item.transform.localRotation.eulerAngles.z - item.referenceAngle;
-
-                item.connectedBody.transform.localRotation = Quaternion.Euler(euler_with_reference);
-
+    // disabling a limb clears HingeJoint2D.connectedBody. enabling it does not put the hinge back.
+    public static void RebindLimbHinges(this Body body) {
+        if (body == null) {
+            return;
+        }
+        ClientMain.SavedHingeJointState[] states = body.GetComponentsInChildren<ClientMain.SavedHingeJointState>(true);
+        for (int i = 0; i < states.Length; i++) {
+            ClientMain.SavedHingeJointState state = states[i];
+            if (state == null || state.hinge == null || state.connectedBody == null) {
+                continue;
             }
-            for (int i = 0; i < body.limbs.Length; i++) {
-                var limb = body.limbs[i];
-                limb.gameObject.SetActive(false);
-                limb.dismembered = false;
+            if (!state.gameObject.activeInHierarchy) {
+                continue;
             }
-
-
-            foreach (Limb limb in body.limbs) {
-                limb.gameObject.SetActive(true);
-                limb.dismembered = false;
+            HingeJoint2D hinge = state.hinge;
+            if (hinge.connectedBody == state.connectedBody) {
+                continue;
             }
-
-            foreach (var item in a) {
-                item.hinge.connectedBody = item.connectedBody;
+            hinge.enabled = false;
+            hinge.autoConfigureConnectedAnchor = false;
+            hinge.connectedBody = state.connectedBody;
+            hinge.useLimits = state.useLimits;
+            if (state.useLimits) {
+                JointAngleLimits2D limits = hinge.limits;
+                limits.min = state.limitsmin;
+                limits.max = state.limitsmax;
+                hinge.limits = limits;
             }
+            hinge.enabled = true;
+        }
+    }
 
+    public static void RestoreDetachedLimb(Limb limb) {
+        if (limb == null) {
+            return;
+        }
+        ClientMain.SavedHingeJointState state = limb.GetComponent<ClientMain.SavedHingeJointState>();
+        if (state == null) {
+            return;
+        }
+        Rigidbody2D rb = limb.rb;
+        if (rb != null) {
+            rb.simulated = false;
+        }
+        limb.transform.localPosition = state.a;
+        limb.transform.localRotation = state.b;
+        if (rb != null && limb.body != null && !limb.body.standing) {
+            rb.simulated = true;
+        }
+    }
 
-            foreach (Limb limb in body.limbs) {
-
-                // because this shit gets reset for some reason 
-                var ca = limb.GetComponent<Collider2D>();
-                foreach (var other_npc in NetBody.all_instances) {
-                    var other_chara = other_npc.transform.parent;
-                    var b = other_chara.GetComponentsInChildren<Collider2D>(true);
-                    foreach (var cb in b) {
-                        Physics2D.IgnoreCollision(ca, cb, true);
-                    }
+    public static void IgnoreOwnLimbCollisions(Body body) {
+        if (body == null || body.limbs == null) {
+            return;
+        }
+        int n = body.limbs.Length;
+        Collider2D[] cols = new Collider2D[n];
+        for (int i = 0; i < n; i++) {
+            Limb limb = body.limbs[i];
+            cols[i] = limb != null ? limb.GetComponent<Collider2D>() : null;
+        }
+        for (int i = 0; i < n; i++) {
+            if (cols[i] == null) {
+                continue;
+            }
+            for (int j = i + 1; j < n; j++) {
+                if (cols[j] == null) {
+                    continue;
                 }
+                Physics2D.IgnoreCollision(cols[i], cols[j], true);
             }
-
-            body.shock = 0;
-            body.transform.position = ogbodypos;
         }
     }
 
@@ -1921,4 +2141,27 @@ public static class Util {
     #endregion
 
 
+}
+
+// stock Reattach turns the limb back on and parks it at local zero. the hinge stays broken,
+// so the next ragdoll drops that limb, and a following heal used to drop the head with it.
+[HarmonyPatch(typeof(Limb), nameof(Limb.Reattach))]
+static class Limb_Reattach_RebindHinge_MultiplayerPatch {
+    static void Prefix(Limb __instance, out bool __state) {
+        __state = __instance != null && __instance.dismembered;
+    }
+
+    static void Postfix(Limb __instance, bool __state) {
+        if (!__state || __instance == null || __instance.body == null) {
+            return;
+        }
+        Body body = __instance.body;
+        Limb top = body.GetTopOfExtremity(__instance);
+        List<Limb> lower = TourniquetScript.GetLowerLimbs(top != null ? top : __instance);
+        for (int i = 0; i < lower.Count; i++) {
+            Util.RestoreDetachedLimb(lower[i]);
+        }
+        Util.IgnoreOwnLimbCollisions(body);
+        Util.RebindLimbHinges(body);
+    }
 }

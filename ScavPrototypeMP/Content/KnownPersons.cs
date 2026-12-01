@@ -188,6 +188,10 @@ public partial class KnownPersons : CasualtiesTogetherSingleton {
         Con.RegisterCommandModern("testforcestarson", "DEBUG MP - Force fancy nametags", (split, comm) => {
             DebugForced = !DebugForced;
             log.l("KnownPersons DebugForced", DebugForced.ToString());
+            foreach (var plr in ScavPlayer.AllPlayers) {
+                plr.KnownUserTagIcons.Clear();
+                LoadTagsFor(plr);
+            }
         });
     }
 #endif

@@ -277,10 +277,11 @@ namespace Together {
             }
             public const float dislocation_timer_minigame_end_treshholddddddddddd = 3f;
 
-            public static void BonePositionTick(ref Vector2 bone_anchoredPosition, ref Vector2 boneVelocity) {
-                //OG: DislocationMinigame.Start V5t4
+            public static void BonePositionTick(ref Vector2 bone_anchoredPosition, ref Vector2 boneVelocity, Limb limb) {
+                // stock Update: prosthetics damp ten times faster than bones, so a wrench hit dies down.
                 bone_anchoredPosition += boneVelocity * Time.fixedDeltaTime * 3.5f;
-                boneVelocity = Vector2.Lerp(boneVelocity, Vector2.zero, Time.fixedDeltaTime * 3.5f);
+                float damp = (limb != null && limb.prostheticInfo.hasProsthetic) ? 10f : 1f;
+                boneVelocity = Vector2.Lerp(boneVelocity, Vector2.zero, Time.fixedDeltaTime * 3.5f * damp);
                 bone_anchoredPosition = new Vector2(Mathf.Clamp(bone_anchoredPosition.x, -500f, 900f), Mathf.Clamp(bone_anchoredPosition.y, -500f, 500f));
             }
 
@@ -298,7 +299,7 @@ namespace Together {
                 synctimer -= Time.fixedDeltaTime;
 
                 //OG: DislocationMinigame.Update V5t4 
-                BonePositionTick(ref bonepos, ref boneVelocity);
+                BonePositionTick(ref bonepos, ref boneVelocity, limb);
                 limb.dislocationTimer = CalculateDislocationTimer(bonepos, limb);
                 if (limb.dislocationTimer < (dislocation_timer_minigame_end_treshholddddddddddd + disl_timer_tolerance)) { // just larger tolerance
                     limb.UnDislocate();
@@ -1363,7 +1364,9 @@ namespace Together {
 
             if (ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out ScavPlayer plr, out NetBody pb) && ItemSync.TryGetItemSyncInfo(syncid, out SyncInfo si) && ItemSync.CheckIfBodyReachThisItem(si, pb.body, 20, false) && crankProgress.IsFinite()) {
                 if (si.item.IsHandcrank()) {
-                    si.item.battery.DrainCharge(-(crankProgress * CRANK_CHARGE_AMOUNT));
+                    if (si.item.battery != null) {
+                        si.item.battery.DrainCharge(-(crankProgress * CRANK_CHARGE_AMOUNT));
+                    }
                     pb.body.stamina -= crankProgress * CRANK_STAMINA_USE;
                     si.item.condition = Mathf.Clamp01(si.item.condition);
                 } else {
@@ -1412,8 +1415,9 @@ namespace Together {
         public static byte selfharmminigame_last_cuts_count = 0;
         public static bool ignore_next_mgstart_cuz_its_not_me = false;
         public static Dictionary<string, OnBandageUse> known_bandages_onuse_lambdas = new Dictionary<string, OnBandageUse>();
-        // 原版 BandageMinigame.OnUse 闭包捕获了当次调用的具体 (item, limb) 实例，按实例对绑定可防止双人同时用同类绷带时效果与耐久串台
+        // 原版 BandageMinigame.OnUse 闭包捕获了当次调用的具体 (item, limb) 实例，按实例对为主键、物品 knetid 为次级索引，避免并发包扎串台
         public static readonly Dictionary<(Item item, Limb limb), OnBandageUse> known_bandage_instance_lambdas = new Dictionary<(Item item, Limb limb), OnBandageUse>();
+        public static readonly Dictionary<knetid, OnBandageUse> known_bandage_syncid_lambdas = new Dictionary<knetid, OnBandageUse>();
 
         static void RegisterBandageLambda(Item item, Limb limb, OnBandageUse onUse) {
             if (onUse == null) {
@@ -1433,8 +1437,25 @@ namespace Together {
                     }
                 }
             }
+            if (known_bandage_syncid_lambdas.Count > 32) {
+                List<knetid> staleSyncIds = null;
+                foreach (var kv in known_bandage_syncid_lambdas) {
+                    if (!NetObjectRegistry.TryGetSyncInfo(kv.Key, out SyncInfo existingSi) || existingSi == null || existingSi.IsDestroyed) {
+                        staleSyncIds ??= new List<knetid>();
+                        staleSyncIds.Add(kv.Key);
+                    }
+                }
+                if (staleSyncIds != null) {
+                    for (int i = 0; i < staleSyncIds.Count; i++) {
+                        known_bandage_syncid_lambdas.Remove(staleSyncIds[i]);
+                    }
+                }
+            }
             if (item != null && limb != null) {
                 known_bandage_instance_lambdas[(item, limb)] = onUse;
+            }
+            if (item != null && NetObjectRegistry.TryGetSyncInfo(item.gameObject, out SyncInfo bandageSi) && bandageSi != null) {
+                known_bandage_syncid_lambdas[bandageSi.syncId] = onUse;
             }
             if (item != null && !string.IsNullOrEmpty(item.id)) {
                 known_bandages_onuse_lambdas[item.id] = onUse;
@@ -1822,16 +1843,12 @@ namespace Together {
             if (MedicalSync.Server_CheckCanHealerUseItemForLimb(clientId, targetplr, limbid, needleid, out ScavPlayer plr, out NetBody targetsci, out SyncInfo si)) {
                 Limb limb = targetsci.body.limbs[limbid];
 
-                if (limb.shrapnel == 1) {//needle was already broken
-                    return;
-                }
-
                 if (DebugHelp._DEV_VISUALISE_NET_EVENTS) {
                     DebugHelp.OnNetEvent(plr.body.transform.position, $"S: broke needle oops {plr.playerName} -> {targetsci.playerName} {si}");
                 }
 
                 if (!plr.IsLocal) {
-                    //OG: SyringeMinigame.Update   V5t4   it ends mingame
+                    // stock always adds the pain. Max does not add a second piece when one is already there.
                     limb.shrapnel = Math.Max(limb.shrapnel, 1);
                     limb.pain += 20f;
                 }
@@ -2042,7 +2059,7 @@ namespace Together {
             Vector2 pos = bone.anchoredPosition;
             Vector2 vel = basedmt.boneVelocity;
 
-            MinigameMPManager.DislocationMinigameSession.BonePositionTick(ref pos, ref vel);
+            MinigameMPManager.DislocationMinigameSession.BonePositionTick(ref pos, ref vel, basedmt.limb);
             float new_dislocationTimer = MinigameMPManager.DislocationMinigameSession.CalculateDislocationTimer(pos, basedmt.limb);
 
             if (new_dislocationTimer <= MinigameMPManager.DislocationMinigameSession.dislocation_timer_minigame_end_treshholddddddddddd) {
@@ -2149,13 +2166,13 @@ namespace Together {
 
                     just_received_new_packet = false;
 
-                    bone.anchoredPosition = lastreceived_bonepos;
-                    __instance.boneVelocity = (lastreceived_boneVelocity);
+                    bone.anchoredPosition = Vector2.Lerp(bone.anchoredPosition, lastreceived_bonepos, Time.deltaTime);
+                    __instance.boneVelocity = Vector2.Lerp(__instance.boneVelocity, lastreceived_boneVelocity, Time.deltaTime);
                 } else {
                     bone.anchoredPosition = (Vector2.Lerp(bone.anchoredPosition, lastreceived_bonepos, Time.deltaTime));
                 }
             }
-            MinigameMPManager.DislocationMinigameSession.BonePositionTick(ref lastreceived_bonepos, ref lastreceived_boneVelocity);
+            MinigameMPManager.DislocationMinigameSession.BonePositionTick(ref lastreceived_bonepos, ref lastreceived_boneVelocity, __instance.limb);
 
 
 
@@ -2596,8 +2613,9 @@ namespace Together {
 
             if (MedicalSync.Server_CheckCanHealerUseItemForLimb(clientId, targetplr, limbid, bandageid, out ScavPlayer healerPlr, out NetBody targetnb, out SyncInfo item_si)) {
                 Limb limb = targetnb.body.limbs[limbid];
-                // 优先按具体 (物品实例, 目标肢体) 匹配包扎闭包，防止多人并发使用同 ID 绷带时治疗目标与物品耐久互相覆盖；未命中时回退按 item.id 兜底
+                // 优先按具体 (物品实例, 目标肢体) 匹配包扎闭包，其次按绷带 knetid 次级索引查找，未命中时回退按 item.id 兜底
                 if (MinigameBase_StartMinigame_MultiplayerPatch.known_bandage_instance_lambdas.TryGetValue((item_si.item, limb), out OnBandageUse onuse_lambda)
+                    || MinigameBase_StartMinigame_MultiplayerPatch.known_bandage_syncid_lambdas.TryGetValue(bandageid, out onuse_lambda)
                     || MinigameBase_StartMinigame_MultiplayerPatch.known_bandages_onuse_lambdas.TryGetValue(item_si.item.id, out onuse_lambda)) {
                     if (DebugHelp._DEV_VISUALISE_NET_EVENTS) {
                         DebugHelp.OnNetEvent(healerPlr.body.transform.position, $"S: bandaging bro {healerPlr.playerName} -> {targetnb.playerName} {item_si}");
@@ -2657,7 +2675,7 @@ namespace Together {
         private static readonly List<ushort> StaleKeys = new List<ushort>();
 
         static void Prefix(Item item, int holeCount) {
-            if (item == null || item.gameObject == null || holeCount < 1) {
+            if (!Net.IsRunning || item == null || item.gameObject == null || holeCount < 1) {
                 return;
             }
             PruneStaleEntriesIfNeeded();
@@ -2907,8 +2925,12 @@ namespace Together {
         }
 
         static void SpendPatch(Item item, int holeCount) {
+            if (item == null || holeCount < 1) {
+                return;
+            }
             item.condition -= (1f / holeCount) - 0.0015f;
-            if (item.condition < 0.01f) {
+            // 原版在剩余耐久 <= 2% 时直接清零，避免耗尽的修补耗材残留在背包中
+            if (item.condition <= 0.02f) {
                 item.condition = 0f;
             }
         }

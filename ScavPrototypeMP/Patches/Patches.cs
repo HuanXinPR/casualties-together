@@ -632,15 +632,16 @@ public static class DrillPod_Update_MultiplayerPatch {
 
 [HarmonyPatch(typeof(Body), nameof(Body.HandleVisuals))]
 public static class Body_HandleVisuals_MultiplayerPatch {
-    static void Prefix(Body __instance, Painkillers pnk, ref bool __state) {
+    static bool Prefix(Body __instance, Painkillers pnk, ref bool __state) {
         __state = __instance.inWater;
         if (!Net.IsRunning) {
-            return;
+            return true;
         }
         if (!Util.IsBodyLocal(__instance)) {// patch the SetDroplets, so that remote peers dont create phantom water overlay
             __instance.inWater = false;
             __instance.lastLiquidColor = Color.clear;
         }
+        return BodyViewStep.Allow(__instance);
     }
     static void Postfix(Body __instance, ref bool __state) {
         if (!Net.IsRunning) {
@@ -649,6 +650,41 @@ public static class Body_HandleVisuals_MultiplayerPatch {
         __instance.inWater = __state;
         // ragdoll (!standing) clears ExperimentSit here - milky riders reassert sit; others stay cleared
         NetBody.ApplyPiggybackCarryPose(__instance);
+    }
+}
+
+
+[HarmonyPatch(typeof(Body), "HandleGroundedState")]
+static class Body_HandleGroundedState_ClientRemote {
+    // the host already burned feet and tiles. a remote client still has to know if the body is
+    // on the ground, or the fall clip never ends.
+    // Body.HandleGroundedState 为无参实例方法，Harmony 必须使用 __instance 注入（修正上游 body 形参名无法绑定的缺陷）
+    static bool Prefix(Body __instance) {
+        Body body = __instance;
+        if (!Net.IsRunning || Net.IsServer || body == null || Util.IsBodyLocal(body))
+            return true;
+        BoxCollider2D col = body.col;
+        if (col == null)
+            return true;
+        Vector2 origin = (Vector2)body.transform.position + col.offset;
+        float down = body.standing ? col.edgeRadius + 0.2f : 3.5f;
+        Vector2 size = body.standing ? new Vector2(col.size.x, col.size.y) : new Vector2(col.size.x, 0.25f);
+        int mask = LayerMask.GetMask("Ground");
+        RaycastHit2D floor = Physics2D.BoxCast(origin, size, 0f, Vector2.down, down, mask);
+        bool hit = floor.collider != null;
+        if (hit && !body.grounded && body.bodyAnimator != null)
+            body.bodyAnimator.Play("Grounded");
+        body.grounded = hit;
+        if (body.moveDir.x != 0f) {
+            RaycastHit2D right = Physics2D.BoxCast(origin, col.size, 0f, Vector2.right, col.edgeRadius + 0.1f, mask);
+            RaycastHit2D left = Physics2D.BoxCast(origin, col.size, 0f, Vector2.left, col.edgeRadius + 0.1f, mask);
+            body.slidingRight = body.moveDir.x > 0f && right.collider != null;
+            body.slidingLeft = body.moveDir.x < 0f && left.collider != null;
+        } else {
+            body.slidingRight = false;
+            body.slidingLeft = false;
+        }
+        return false;
     }
 }
 
@@ -743,11 +779,14 @@ public static class Body_Update_MultiplayerPatch {
                     }
                 }
 
-                var nearestpossiblemedic = ScavPlayer.GetNearestConsciousPlayerToThisBody(npc);
-                var last_standing = nearestpossiblemedic.Item1 == null; // no one else was found, this person is the last one
+                // host scores every body. a client only needs the local one.
+                // one other player every half second. the pass keeps the last finished nearest.
+                if (Net.IsServer || Util.IsBodyLocal(body)) {
+                DyingAloneScan.Read(body, out bool anyNear, out float nearSqr);
+                var last_standing = !anyNear;
                 var is_dying_alone = (
-                        last_standing || // theres no one else alive
-                        nearestpossiblemedic.Item2 > 1600 // or everyones too far (  40 blocks )
+                        last_standing ||
+                        nearSqr > 1600 // or everyones too far (  40 blocks )
                     );
                 var isLastAlive = ScavPlayer.AllLivingPlayers.Count == 1 && body.alive;
 
@@ -880,6 +919,7 @@ public static class Body_Update_MultiplayerPatch {
                         }
                     }
 
+                }
                 }
             } else {
 
@@ -1054,7 +1094,7 @@ public static class Body_Start_MultiplayerPatch {
 
 [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.lineOfSightEnabled), MethodType.Getter)]
 static class WorldGeneration_lineOfSightEnabled_MultiplayerPatch {
-    static void Postfix(WorldGeneration __instance, ref bool __result) {
+    static void Postfix(ref bool __result) {
         if (__result && PlayerCamera_HandleScreenShaders_MultiplayerPatch.CURRENTLY_OVERRIDING_VISUALS) {
             __result = false;
             if (PlayerCamera.main != null)
@@ -1297,8 +1337,12 @@ public static class TutorialHandler_Update_MarkiplierPatch {
 
         if (!Net.IsRunning) return;
 
-        foreach (var item in ScavPlayer.BodyToPlayerDict.Keys) {
-            PreventFromDying_Stolen(item);
+        // stock only does this while the tutorial is keeping the player alive. running it on every
+        // multiplayer body snaps any headshot back to 96, so a full brain only keeps 4 damage.
+        if (Util.IsTutorialWorld()) {
+            foreach (var item in ScavPlayer.BodyToPlayerDict.Keys) {
+                PreventFromDying_Stolen(item);
+            }
         }
 
         if (Net.IsServer) {
@@ -1407,20 +1451,30 @@ public static class TutorialHandler_Update_MarkiplierPatch {
 [HarmonyPatch(typeof(UnchippedModifier), nameof(UnchippedModifier.Initialize))]
 internal static class UnchippedModifier_Initialize_MultiplayerPatch {
     internal static Dictionary<NetBody, bool> OriginalUnchippedStates = new();
-    static void Prefix(UnchippedModifier __instance) {
-        if (!Net.IsRunning) return;
+    static bool Prefix(UnchippedModifier __instance) {
+        if (!Net.IsRunning) return true;
+        // each player already chose. this modifier would hide the chip for the whole layer.
+        if (Multiplayer.rules.UnchippedIsIndividual)
+            return false;
 
         foreach (var nb in NetBody.all_instances) {
             OriginalUnchippedStates[nb] = nb.unchipped;
         }
-
+        return true;
     }
 }
 
 [HarmonyPatch(typeof(UnchippedModifier), nameof(UnchippedModifier.Disable))]
 static class UnchippedModifier_Disable_MultiplayerPatch {
+    static bool Prefix(UnchippedModifier __instance) {
+        if (Net.IsRunning && Multiplayer.rules.UnchippedIsIndividual)
+            return false;
+        return true;
+    }
+
     static void Postfix(UnchippedModifier __instance) {
         if (!Net.IsRunning) return;
+        if (Multiplayer.rules.UnchippedIsIndividual) return;
 
         if (UnchippedModifier_Initialize_MultiplayerPatch.OriginalUnchippedStates == null) {
             UnchippedModifier_Initialize_MultiplayerPatch.OriginalUnchippedStates = new();

@@ -266,6 +266,38 @@ internal sealed class StimulantSync : CasualtiesTogetherSingleton {
         }
     }
 
+    /// <summary>
+    /// 在客机解包 <see cref="CharacterHealthStateSyncPacket"/> 的 <c>pb2[1]</c> (<c>onHardStimulants</c>) 时与 <c>stim_sync</c> 权威缓存对账：
+    /// 存在有效 <c>stim_sync</c> 缓存时，<c>true</c> 协同刷新缓存、<c>false</c> 以权威缓存为准以消除上升沿 1 帧闪烁并兼容旧房主；
+    /// 未收到过 <c>stim_sync</c>（如连接纯官方 v5.5.6 房主）时直接应用健康包字段。
+    /// </summary>
+    internal static void ReconcileFromHealthPacket(Body body, bool packetOnHardStimulants) {
+        if (body == null) {
+            return;
+        }
+        if (!body.alive) {
+            body.onHardStimulants = false;
+            return;
+        }
+        if (Net.IsClient
+            && body.TryGetNetBody(out NetBody nb)
+            && nb != null
+            && nb.syncBody != null
+            && ClientSyncedStates.TryGetValue(nb.netId.id, out ClientStimState cached)) {
+            if (packetOnHardStimulants) {
+                if (!cached.OnHard) {
+                    cached.OnHard = true;
+                    ClientSyncedStates[nb.netId.id] = cached;
+                }
+                body.onHardStimulants = true;
+            } else {
+                body.onHardStimulants = cached.OnHard;
+            }
+            return;
+        }
+        body.onHardStimulants = packetOnHardStimulants;
+    }
+
     private static void ApplyStateToBody(Body body, ClientStimState state) {
         if (!body.alive) {
             body.overdoseIndex = 0;

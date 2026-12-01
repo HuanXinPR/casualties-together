@@ -302,7 +302,7 @@
   "casualtiestogether_rule_desc_SavePlayerState": "Save player health when disconnected.",
   "casualtiestogether_rule_desc_SavePlayerInventory": "Keep a disconnected player's items for their return. When disabled, players drop their items on disconnect.",
   "casualtiestogether_rule_desc_SavePlayerPosition": "Disconnected player will spawn at their last position when rejoined.",
-  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "When starting a debug map session, use the normal multiplayer save system (load and write mp_save). When disabled, debug map neither reads nor writes saves.",
+  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "Enabling this will enable autosaving, including player inventories between sessions. Not recommended for custom servers / maps. Recommended to use 'map debug save/load' commands instead.",
   "casualtiestogether_rule_desc_Permadeath": "Disable revival through layer transitions and trader recruitment. Cheat commands are not affected.",
   "casualtiestogether_rule_desc_ReviveOnNextLevel": "Respawn all dead players after layer transition.",
   "casualtiestogether_rule_desc_ReviveFromTrader": "Ability to \"Recruit\" traders, to respawn one random player.",
@@ -704,5 +704,17 @@
   "casualtiestogether_rule_name_UnchippedProximityChat": "Proximity-Only Chat When Unchipped",
   "casualtiestogether_rule_name_VoicechatEnabled": "Enable Voice Chat",
   "casualtiestogether_rule_name_VoicechatQuality": "Voice Chat Quality",
-  "casualtiestogether_rule_name_sv_cheats": "Allow Cheat Commands (sv_cheats)"
+  "casualtiestogether_rule_name_sv_cheats": "Allow Cheat Commands (sv_cheats)",
+  "casualtiestogether_chip_chipped": "Chipped",
+  "casualtiestogether_chip_unchipped": "Unchipped",
+  "casualtiestogether_gameset_casualtiestogether_throwfriend": "MP Throw",
+  "casualtiestogether_setting_general_suppress_achievements": "Suppress achievement unlocks",
+  "casualtiestogether_rule_name_ThrowFriends": "Throw Carried Players",
+  "casualtiestogether_rule_desc_ThrowFriends": "Yeet",
+  "casualtiestogether_rule_name_RagdollImpact": "Ragdoll Impact",
+  "casualtiestogether_rule_desc_RagdollImpact": "While a player is ragdolled and moving faster than a walk, their limbs hit other players like falling crates. Milky hits lighter and Dune hits harder. Holding the carry key makes you immune so a catch stays safe. A carried player does not hit anyone until they are dropped.",
+  "casualtiestogether_rule_name_LobbyTimeoutSeconds": "Lobby Connect Timeout",
+  "casualtiestogether_rule_desc_LobbyTimeoutSeconds": "Maximum time (in seconds, 5-120) Steam waits for initial connection and handshake before timing out. Raise this if players time out before finishing the join handshake.",
+  "casualtiestogether_rule_name_TeammateListDisabled": "Disable teammate list",
+  "casualtiestogether_rule_desc_TeammateListDisabled": "When on, nobody can open the teammate list, use its hotkeys, or see its slot numbers."
 }

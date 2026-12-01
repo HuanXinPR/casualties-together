@@ -18,7 +18,7 @@ Support upstream developer: https://buymeacoffee.com/casualtiestogether
 
 4. Extract CasualtiesTogether-v*.zip directly into the game root directory.
    (The zip already starts with BepInEx/plugins/Together/ — merge it into the game root.)
-   * Quick update note: If you already installed the full zip before, you can also update by replacing BepInEx/plugins/Together/CasualtiesMP.dll with the standalone CasualtiesMP.dll from Releases.
+   * Quick update note: When upgrading from v5.5.5 or earlier, extract the full zip so TogetherSteamIo.dll and updated LiteEntitySystem.dll are installed. Once all 8 runtime libraries are in place, you can update by replacing BepInEx/plugins/Together/CasualtiesMP.dll with the standalone CasualtiesMP.dll from Releases.
 
 Your game root directory should look like this:
   Casualties Unknown/
@@ -41,6 +41,7 @@ Your game root directory should look like this:
           - opus.dll
           - RefMagic.dll
           - System.Runtime.CompilerServices.Unsafe.dll
+          - TogetherSteamIo.dll
 
 5. Launch the game through Steam.
    (Linux / Proton users: set Steam Launch Options to WINEDLLOVERRIDES="winhttp=n,b" %command%)
@@ -51,7 +52,7 @@ Your game root directory should look like this:
 === CROSS-BUILD LOBBY COMPATIBILITY (VERIFY GAME HASH) ===
 
 "Verify Game Hash" (enabled by default in host server settings) compares binary hashes of Assembly-CSharp.dll and CasualtiesMP.dll.
-If players in the same lobby mix upstream v5.5.4 builds, this patched build, +debug builds, or nightly builds, the host should UNCHECK "Verify Game Hash" in the server settings panel so everyone with matching protocol version (1.0.2_MPv5.5.4) can join smoothly.
+If players in the same lobby mix upstream v5.5.6 builds, this patched build, +debug builds, or nightly builds, the host should UNCHECK "Verify Game Hash" in the server settings panel so everyone with matching protocol version (1.0.2_MPv5.5.6) can join smoothly.
 
 
 Didn't work? Found bugs? Wanna find friends? Join Discord:

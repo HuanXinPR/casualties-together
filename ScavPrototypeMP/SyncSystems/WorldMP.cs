@@ -116,7 +116,29 @@ public class WorldMP : CasualtiesTogetherSingleton {
         }
     }
 
+    static void ApplyPlayerChip(ScavPlayer plr, bool reported) {
+        if (plr == null) {
+            return;
+        }
+        // the lobby button is the choice for this spawn. a saved chip is only the fallback
+        // inside ChipToReport, when nobody pressed a button.
+        plr.unchipped = reported;
+        if (plr.body != null) {
+            plr.SetUnchipped(reported);
+        } else if (plr.IsLocal) {
+            Util.SetUnchipped(reported);
+        }
+        PlayerCheckpoint.RememberChip(plr.GetPersistentId(), reported);
+        log.l($"[chip] {plr.playerName} unchipped={(reported ? 1 : 0)}");
+    }
 
+    static bool ChipChoiceForSpawn() {
+#if FULLGAME
+        return CharacterSelectWait.ChipToReport();
+#else
+        return WorldGeneration.unchipped;
+#endif
+    }
 
     public static Dictionary<string, object> GetNormalRunSettings() {
         Dictionary<string, object> dict = new();
@@ -333,20 +355,80 @@ public class WorldMP : CasualtiesTogetherSingleton {
     }
 
 
+    public static void StartDebugWorld() {
+        SavesystemPatch.DebugMapName = null;
+        SavesystemPatch.DeleteDebugSave();
+        log.l("Debug map: cleared the default slot");
+        LoadDebugWorld(false);
+    }
+
+    public static void LoadSavedDebugWorld(string name = null) {
+        if (!string.IsNullOrEmpty(name) && !SavesystemPatch.ValidDebugMapName(name)) {
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("Map name must be letters and numbers only.");
+            return;
+        }
+        if (!SavesystemPatch.HasDebugSave(name)) {
+            string label = string.IsNullOrEmpty(name) ? "the default slot" : name;
+            log.l("Debug map: no save for " + label);
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("No debug map save for " + label + ".");
+            return;
+        }
+        SavesystemPatch.DebugMapName = string.IsNullOrEmpty(name) ? null : name;
+        LoadDebugWorld(true);
+    }
+
+    public static void SaveDebugMapNow(string name = null) {
+        if (WorldGeneration.world == null || WorldGeneration.world.biomeOverride != WorldGeneration.OverrideSceneType.Debug) {
+            log.l("Debug map save: not in the debug map");
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("Not in the debug map.");
+            return;
+        }
+        if (!string.IsNullOrEmpty(name) && !SavesystemPatch.ValidDebugMapName(name)) {
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("Map name must be letters and numbers only.");
+            return;
+        }
+        SavesystemPatch.InDebugMap = true;
+        SavesystemPatch.DebugMapName = string.IsNullOrEmpty(name) ? null : name;
+        string label = string.IsNullOrEmpty(name) ? "the default slot" : name;
+        if (Multiplayer.rules.DebugWorldSaveSystem) {
+            SaveSystem.SaveGame();
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("Saved " + label + " with player inventories.");
+        } else {
+            SavesystemPatch.WriteDebugWorld();
+            if (ConsoleScript.instance != null)
+                ConsoleScript.instance.LogToConsole("Saved " + label + ". Inventories stay in this session only.");
+        }
+    }
+
     public static void LoadDebugWorld() {
+        LoadDebugWorld(false);
+    }
+
+    public static void LoadDebugWorld(bool loadSave) {
 #if FULLGAME
         // 清理残留的选人等待门控，防止进调试世界时跳过大厅角色创建
         CharacterSelectWait.AbortLobbyGate();
 #endif
         _CheckIfCanLoadAWorld();
         SetTutorialPlayerPrefs(false);
-        // 根据房间规则决定调试世界是否接入正常 mp_save 读写链路
+        // 根据房间规则决定调试世界是否接入 mp_debug_save 存档链路
         bool useSaves = Multiplayer.rules.DebugWorldSaveSystem;
+        SavesystemPatch.InDebugMap = true;
         SavesystemPatch.PreserveSave = !useSaves;
         SavesystemPatch.DebugWorldUsesSave = useSaves;
-        SavesystemPatch.PendingLoadMpSave = useSaves;
-        SaveSystem.loadedRun = useSaves;
-        log.l(useSaves ? "Debug world: mp_save on" : "Debug world: mp_save skipped");
+        SavesystemPatch.PendingLoadMpSave = loadSave;
+        SaveSystem.loadedRun = loadSave && useSaves;
+        WorldSpawn.Read();
+        if (!loadSave)
+            MapPoses.Clear();
+        log.l(useSaves
+            ? "Debug world: saving to mp_debug_save"
+            : "Debug world: map folder only, no inventory autosave");
 
         if (Multiplayer.IsNetworkActiveAndIsServer()) {
             ServerMain.Server_Announce_GAME_START();
@@ -441,9 +523,84 @@ public class WorldMP : CasualtiesTogetherSingleton {
         return SKY_BACKGROUND != null;
     }
 
+    static bool _snowSet;
+    static bool _snowOn;
+    static bool _crimsonSet;
+    static bool _crimsonOn;
+
+    public static void ClearBackgroundOverrides() {
+        _snowSet = false;
+        _crimsonSet = false;
+    }
+
+    public static void SetSnowBackground(bool on, bool broadcast) {
+        _snowSet = true;
+        _snowOn = on;
+        PlayerCamera cam = PlayerCamera.main;
+        if (cam != null && cam.backgroundSnow != null) {
+            cam.backgroundSnow.SetActive(on);
+        }
+        if (broadcast) {
+            BroadcastBackground("snowbg", on);
+        }
+    }
+
+    public static void SetCrimsonBackground(bool on, bool broadcast) {
+        _crimsonSet = true;
+        _crimsonOn = on;
+        WorldGeneration world = WorldGeneration.world;
+        if (world != null && world.crimsonParticle != null) {
+            world.crimsonParticle.SetActive(on);
+        }
+        if (broadcast) {
+            BroadcastBackground("crimsonbg", on);
+        }
+    }
+
+    static void BroadcastBackground(string command, bool on) {
+        if (!Net.IsRunning || !Net.IsServer || ServerMain.AllClientIdsExceptHost == null || ServerMain.AllClientIdsExceptHost.Count == 0) {
+            return;
+        }
+        LiteNetLib.Utils.NetDataWriter writer = Multiplayer.CreateNamedWriter("CustomCommand");
+        writer.Put(command);
+        writer.Put(on);
+        Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, ServerMain.AllClientIdsExceptHost);
+    }
+
+    public static void SendStoredBackground(knetid clientId) {
+        if (!Net.IsServer) {
+            return;
+        }
+        List<knetid> one = new List<knetid> { clientId };
+        if (_snowSet) {
+            LiteNetLib.Utils.NetDataWriter snow = Multiplayer.CreateNamedWriter("CustomCommand");
+            snow.Put("snowbg");
+            snow.Put(_snowOn);
+            Net.Server_SendToClientsVeryReliable(snow, one);
+        }
+        if (_crimsonSet) {
+            LiteNetLib.Utils.NetDataWriter crimson = Multiplayer.CreateNamedWriter("CustomCommand");
+            crimson.Put("crimsonbg");
+            crimson.Put(_crimsonOn);
+            Net.Server_SendToClientsVeryReliable(crimson, one);
+        }
+    }
+
+    [CTPostInit]
+    static void InitBackgroundCommands() {
+        ClientMain.ClientCustomCommandsDict["snowbg"] = (cmd, reader) => {
+            reader.Get(out bool on);
+            SetSnowBackground(on, false);
+        };
+        ClientMain.ClientCustomCommandsDict["crimsonbg"] = (cmd, reader) => {
+            reader.Get(out bool on);
+            SetCrimsonBackground(on, false);
+        };
+    }
 
 
     public static void LoadWorldScene(bool loadsave = false, bool fadeout = true) {
+        ClearBackgroundOverrides();
 #if FULLGAME
         // HostProceed 正常已清理门控，此处兜底未经过标准大厅开局流程的场景切换
         CharacterSelectWait.AbortLobbyGate();
@@ -456,6 +613,10 @@ public class WorldMP : CasualtiesTogetherSingleton {
         //    setTutorialPlayerPrefs(current_instruction.tutorial);
         //}
         SaveSystem.loadedRun = loadsave;
+        if (loadsave)
+            WorldSpawn.Read();
+        else
+            WorldSpawn.Clear();
 
 
         if (fadeout) {
@@ -496,6 +657,9 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
     static internal IEnumerator Patched_GenerateWorld(WorldGeneration world) {
         world.loadingObject.SetActive(value: true);
+#if FULLGAME
+        BlueHeartMp.ClearAnchor();
+#endif
         world.generatingWorld = true;
         SharedMain.LocalWorldIsGenerating = true;
         WorldGeneration_ApplyLayerModifiers_MultiplayerPatch.sent_to_clients = false;
@@ -629,7 +793,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 ClientMain._last_reminderpack_while_generating_received = false;
 
                 // ask the host to teleport me to spawn point
-                Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_WorldPlacePlayer, WorldGeneration.unchipped, true);
+                Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_WorldPlacePlayer, ChipChoiceForSpawn(), true);
                 log.l("CLIENT: Waiting at WorldPlacePlayer, for server to send me a spawn location.");
 
 
@@ -647,7 +811,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
                     // the first ask can land before the host has this player, or after the host already placed them.
                     if (Time.realtimeSinceStartupAsDouble - asked >= 2.0) {
                         asked = Time.realtimeSinceStartupAsDouble;
-                        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_WorldPlacePlayer, WorldGeneration.unchipped, true);
+                        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_WorldPlacePlayer, ChipChoiceForSpawn(), true);
                         log.l("CLIENT: still waiting for a spawn location, asking again.");
                     }
                 }
@@ -697,6 +861,25 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 registered = NetObjectRegistry.IsRegistered(x);
             } catch (Exception) {
             }
+            // vine caps are not synced buildings. the client's own worldgen leaves them in the wrong place after the rope is removed.
+#if FULLGAME
+            // lab slim turrets are not a Resources prefab. the client already built them.
+            // deleting them here leaves only the normal turret the sync id used to spawn.
+            if (!registered && KeepSlimTurret(x)) {
+                kept++;
+                continue;
+            }
+#endif
+            if (TrackerClimbableEntity.IsDecoration(x)) {
+                try {
+                    GameObject.Destroy(x);
+                    destroyed++;
+                } catch (Exception ex) {
+                    failed++;
+                    log.error("[join] vine cap " + ex.Message);
+                }
+                continue;
+            }
             // 首次进图保留已注册同步对象与身上装备；断线重连进图必须清理上一会话残留在注册表中的旧世界副本
             if (NetObjectRegistry.ObjectShouldNotBeSynced(x) || onBody || (registered && !rejoin)) {
                 kept++;
@@ -723,6 +906,23 @@ public class WorldMP : CasualtiesTogetherSingleton {
         yield break;
     }
 
+#if FULLGAME
+    static bool KeepSlimTurret(GameObject go) {
+        if (go == null)
+            return false;
+        if (go.name != null && go.name.StartsWith("ceilingturretslim"))
+            return true;
+        CeilingTurret gun = go.GetComponent<CeilingTurret>();
+        if (gun == null)
+            gun = go.GetComponentInChildren<CeilingTurret>(true);
+        if (gun == null)
+            return false;
+        if (gun.alwaysSee)
+            return true;
+        return gun.gameObject.name != null && gun.gameObject.name.StartsWith("ceilingturretslim");
+    }
+#endif
+
     static void DropStaleRegistration(GameObject go) {
         if (go == null || NetObjectRegistry.SyncRegistry == null) {
             return;
@@ -744,6 +944,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
     public static bool client_technically_finished_worldgen_now_just_waiting_for_server = false;
     static internal IEnumerator Patched_FinishWorldGeneration() {
+        WorldGeneration_UpdateWorld_GeothermalSpawnRow_MultiplayerPatch.ScrubTop(WorldGeneration.world);
 
         SharedMain.LastWorldgenFinishTime = Time.realtimeSinceStartupAsDouble;
         ServerMain._ded_server_switch_counter = -20;
@@ -786,7 +987,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 ClientMain.ServerIsGeneratingWorld = true;
 
                 // ask the host to teleport me to spawn point
-                Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_FinishedWorldgen, WorldGeneration.unchipped, true);
+                Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_FinishedWorldgen, ChipChoiceForSpawn(), true);
                 log.l("CLIENT: Finished worldgen, sending message to server.");
 
 
@@ -812,7 +1013,6 @@ public class WorldMP : CasualtiesTogetherSingleton {
             }
         }
 
-#if !RELEASE
         if (aaaaaaaaaaaaaaaaaaaaaaaaaaa != null) {
             world.loadingText.text = "Loading world tiles...";
             yield return null;
@@ -825,6 +1025,8 @@ public class WorldMP : CasualtiesTogetherSingleton {
             if (ccccccccccccccccccccccccccc != null) {
                 SavesystemPatch.DeserializeWorldFluids(ccccccccccccccccccccccccccc);
             }
+            if (!Net.IsClient)
+                MapPoses.ApplyProps();
             world.loadingText.text = "Loading world objects...";
             yield return null;
             if (bbbbbbbbbbbbbbbbbbbbbbbbbbb != null) {
@@ -841,8 +1043,6 @@ public class WorldMP : CasualtiesTogetherSingleton {
             }
             yield return null;
         }
-
-#endif
 
         if (Net.IsRunning) {
 
@@ -864,6 +1064,8 @@ public class WorldMP : CasualtiesTogetherSingleton {
 #endif
 
         yield return WorldGeneration_FinishWorldGeneration_MultiplayerPatch.FinishWorldGeneration(world);
+        // vanilla finish is what places the drop-in traps and liquids. the scrub before it was already overwritten.
+        WorldGeneration_UpdateWorld_GeothermalSpawnRow_MultiplayerPatch.ScrubTop(WorldGeneration.world);
 
         log.l("WorldGeneration.FinishWorldGeneration");
 
@@ -958,7 +1160,18 @@ public class WorldMP : CasualtiesTogetherSingleton {
             RunUnchippedLock.LockForRun();
 
             var locplrbody = ScavPlayer.LocalPlayer?.body;
-            if (locplrbody != null) {
+            if (Net.IsServer && Multiplayer.rules.UnchippedIsIndividual
+                && ScavPlayer.LocalPlayer != null) {
+                ApplyPlayerChip(ScavPlayer.LocalPlayer, ChipChoiceForSpawn());
+            } else if (locplrbody != null && Multiplayer.rules.UnchippedIsIndividual) {
+                // the run checkbox just locked the shared flag. put this player's own chip back on the camera.
+                RunUnchippedLock.ApplyingSynced = true;
+                try {
+                    ScavPlayer.LocalPlayer.SetUnchipped(ChipChoiceForSpawn());
+                } finally {
+                    RunUnchippedLock.ApplyingSynced = false;
+                }
+            } else if (locplrbody != null) {
                 ScavPlayer.LocalPlayer.SetUnchipped(WorldGeneration.unchipped);
             }
 
@@ -975,6 +1188,11 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
         try {
             OnWorldgenFinish?.Invoke();
+#if FULLGAME
+            if (Net.IsServer) {
+                BlueHeartMp.Server_EnsureAllMissingCargoOnAscent();
+            }
+#endif
         } catch (Exception e) {
             log.error($"OnWorldgenFinish.Invoke()\n{e.ToString()}");
         }
@@ -1019,10 +1237,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
                 plr.ResetEntropy();
 
-                plr.unchipped = plr_is_unchipped;
-                if (plr.body != null) {
-                    plr.SetUnchipped(plr_is_unchipped);
-                }
+                ApplyPlayerChip(plr, plr_is_unchipped);
 
                 plr.ServerPlayerState.did_give_spawn_location = true;
                 plr.StartCoroutine(ServerMain.GiveSpawnLocationToPlayer(clientId));
@@ -1061,12 +1276,12 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
                 plr.ResetEntropy();
 
-                plr.unchipped = plr_is_unchipped;
-                if (plr.body != null) {
-                    plr.SetUnchipped(plr_is_unchipped);
-                }
+                ApplyPlayerChip(plr, plr_is_unchipped);
 
                 plr.ServerPlayerState.finished_worldgen = true;
+#if FULLGAME
+                BlueHeartMp.Server_TryApplyCargoToLateJoiner(plr);
+#endif
                 if (!plr.ServerPlayerState.did_give_spawn_location) {
                     plr.ServerPlayerState.did_give_spawn_location = true;
                     plr.StartCoroutine(ServerMain.GiveSpawnLocationToPlayer(clientId));
@@ -1106,9 +1321,11 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 // the client builds each trader with a fresh roll. this is the host list, reputation, and allotment.
                 TraderSync.SendTraderState(clientId);
                 ServerMain.SendRulesTo(new System.Collections.Generic.List<knetid> { clientId });
+                SendStoredBackground(clientId);
             } else if (ScavPlayer.TryGetPlayerFromClientId(clientId, out plr)) {
                 TraderSync.SendTraderState(clientId);
                 ServerMain.SendRulesTo(new System.Collections.Generic.List<knetid> { clientId });
+                SendStoredBackground(clientId);
             }
         } finally {
             KrokV5Optimization.FixRejoinBaseline.After(clientId, queueBaseline);

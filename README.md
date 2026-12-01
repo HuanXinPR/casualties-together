@@ -18,7 +18,7 @@ English | [简体中文](README.zh-CN.md)
 [![Casualties: Together](https://img.shields.io/badge/Casualties%3A%20Together%20Mod%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.gg/SA6H7mA6De)
 [![Target Planet](https://img.shields.io/badge/Official%20Casualties%3A%20Unknown%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.com/channels/955738554129063947/1470206122844618802)
 
-> **About This Repository**: This patched fork tracks upstream [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together) (`v5.5.5` wire protocol compatible), decouples hard dependencies on `CUCoreLib` / `Skins`, integrates stability, sync, Unicode nickname/font fallback, and localization fixes, and provides zero-secret GitHub Actions automated builds.
+> **About This Repository**: This patched fork tracks upstream [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together) (`v5.5.6` wire protocol compatible), decouples hard dependencies on `CUCoreLib` / `Skins`, integrates stability, sync, Unicode nickname/font fallback, and localization fixes, and provides zero-secret GitHub Actions automated builds.
 >
 > Support the upstream developer: [Buy Me A Coffee](https://buymeacoffee.com/casualtiestogether)
 
@@ -30,7 +30,7 @@ English | [简体中文](README.zh-CN.md)
 
 - Game: [Casualties: Unknown](https://store.steampowered.com/app/4576510) (`v1.0.2`)
 - Mod Loader: [BepInEx 5.4.23.5 (win_x64)](https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip)
-- Mod Package: Download `CasualtiesTogether-v*.zip` (e.g. `CasualtiesTogether-v5.5.5.zip`) from [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases)
+- Mod Package: Download `CasualtiesTogether-v*.zip` (e.g. `CasualtiesTogether-v5.5.6.zip`) from [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases)
 
 ### Steps
 
@@ -56,7 +56,8 @@ Casualties Unknown/
             ├── OpusSharp.Core.dll
             ├── opus.dll
             ├── RefMagic.dll
-            └── System.Runtime.CompilerServices.Unsafe.dll
+            ├── System.Runtime.CompilerServices.Unsafe.dll
+            └── TogetherSteamIo.dll
 ```
 
 5. Launch the game **through Steam**. Multiplayer buttons will appear on the main menu.
@@ -71,9 +72,9 @@ Each release on [GitHub Releases](https://github.com/HuanXinPR/casualties-togeth
 
 | Asset | Purpose |
 | --- | --- |
-| `CasualtiesTogether-v<Version>.zip` | **Standard Full Package** (`BepInEx/plugins/Together/` with Release `CasualtiesMP.dll` + 7 runtime dependency DLLs). Extract directly into the game root for fresh installs or full updates. |
-| `CasualtiesMP.dll` | **Standalone Release DLL**. If you already installed the full package and runtime libraries, replace `BepInEx/plugins/Together/CasualtiesMP.dll` for quick updates. |
-| `CasualtiesTogether-v<Version>+debug.zip` | **Debug Full Package**. Includes `DEBUG`/`TESTING` diagnostics and portable `CasualtiesMP.pdb` symbols (9 files total) for crash stack traces and sync troubleshooting. |
+| `CasualtiesTogether-v<Version>.zip` | **Standard Full Package** (`BepInEx/plugins/Together/` with Release `CasualtiesMP.dll` + 8 runtime dependency DLLs including `TogetherSteamIo.dll`, 9 files total). Extract directly into the game root for fresh installs or full updates (required when upgrading from `v5.5.5` or earlier). |
+| `CasualtiesMP.dll` | **Standalone Release DLL**. If you already installed the `v5.5.6` full package and all 8 runtime libraries, replace `BepInEx/plugins/Together/CasualtiesMP.dll` for quick updates. |
+| `CasualtiesTogether-v<Version>+debug.zip` | **Debug Full Package**. Includes `DEBUG`/`TESTING` diagnostics, all 8 runtime libraries, and portable `CasualtiesMP.pdb` symbols (10 files total) for crash stack traces and sync troubleshooting. |
 | `CasualtiesMP+debug.dll` | **Standalone Debug DLL**. Rename to `CasualtiesMP.dll` inside `BepInEx/plugins/Together/` when switching an existing install to a debug build. |
 | `v<Version>-nightly.<YYYYMMDD>` *(Pre-release)* | **Daily Nightly Build**. Automatically published once per day when `main` receives new commits since the last release or nightly tag. |
 
@@ -83,10 +84,10 @@ Each release on [GitHub Releases](https://github.com/HuanXinPR/casualties-togeth
 
 During connection handshake, the host checks `Verify Game Hash` (enabled by default in server settings), which compares a combined binary hash of `Assembly-CSharp.dll` and `CasualtiesMP.dll`:
 
-- Builds from this repository stay wire-compatible with upstream `v5.5.5` (`1.0.2_MPv5.5.5`), so packet formats and game rules match.
+- Builds from this repository stay wire-compatible with upstream `v5.5.6` (`1.0.2_MPv5.5.6`), so packet formats and game rules match.
 - Because `CasualtiesMP.dll` binaries differ between upstream releases, this patched fork, `+debug` builds, and `nightly` builds, their file hashes will not match.
 - **When all players install the exact same release package**, you can leave `Verify Game Hash` enabled.
-- **When playing across different builds of the same protocol version** (for example mixing this patched build with upstream `v5.5.5`, or mixing Release with `+debug`), the host should uncheck **`Verify Game Hash`** in the server configuration panel so clients are not rejected with `Game file hashes do not match`.
+- **When playing across different builds of the same protocol version** (for example mixing this patched build with upstream `v5.5.6`, or mixing Release with `+debug`), the host should uncheck **`Verify Game Hash`** in the server configuration panel so clients are not rejected with `Game file hashes do not match`.
 
 ---
 
@@ -103,10 +104,10 @@ During connection handshake, the host checks `Verify Game Hash` (enabled by defa
 - Steam Lobbies and direct IPv4/IPv6 hosting, plus Lobby Host Transfer
 - Proximity and radio voice chat / text chat with in-game speech & hearing distortions
 - Middle mouse button location ping (double-click for alert)
-- Right-click player interaction menu: inspect wounds/health, perform medical actions & CPR, trade/take inventory items, feed/use items, push, carry, and piggyback
+- Right-click player interaction menu: inspect wounds/health, perform medical actions & CPR, trade/take inventory items, feed/use items, push, carry, throw teammates, and piggyback
 - Shared body warmth and mood buffs near teammates
 - Spectator mode on death, trader revival, and layer-transition respawn (unless `Permadeath` is enabled)
-- Individual `Unchipped` setting, MP3 player boombox streaming, and dedicated server mode (`FOR-NERDS.txt`)
+- Individual chip selection (`Unchipped`), optional achievement suppression, multithreaded native Steam IO (`TogetherSteamIo.dll`) + `CpuAdv` culling, MP3 player boombox streaming, and dedicated server mode (`FOR-NERDS.txt`)
 
 ### Console Commands
 
@@ -124,7 +125,7 @@ Host modifies rules with `rule <rule_name> <value>`. Clients can be granted remo
 
 ### Zero-Secret Cloud / Stub Build (No Local Game Required)
 
-The repository tracks stripped metadata reference stubs under `references/*.dll` (all method body IL implementations and embedded resources removed via `BepInEx.AssemblyPublicizer`, keeping type/member signatures intact) alongside the 7 runtime libraries under `libs/dlls/`. No Steam installation or CI secret is needed to compile or package:
+The repository tracks stripped metadata reference stubs under `references/*.dll` (all method body IL implementations and embedded resources removed via `BepInEx.AssemblyPublicizer`, keeping type/member signatures intact) alongside the 7 runtime libraries under `libs/dlls/` and the prebuilt native `ScavPrototypeMP/Native/TogetherSteamIo.dll` (8 runtime libraries total; pass `-p:RebuildNativeSteamIo=true` with VS2022 C++ Build Tools installed to optionally rebuild the native helper). No Steam installation or CI secret is needed to compile or package:
 
 ```powershell
 # Compile Fullgame Release configuration

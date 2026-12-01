@@ -302,7 +302,7 @@
   "casualtiestogether_rule_desc_SavePlayerState": "Сохранять здоровье и состояние персонажа при отключении для восстановления при возвращении.",
   "casualtiestogether_rule_desc_SavePlayerInventory": "Сохранять предметы отключившегося игрока. Иначе они выпадают.",
   "casualtiestogether_rule_desc_SavePlayerPosition": "При возвращении стараться восстановить позицию до отключения.",
-  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "При запуске отладочной карты использовать обычную систему сохранений мультиплеера (загрузка и запись mp_save). Если выключено — отладочная карта не читает и не пишет сохранения.",
+  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "Включение активирует автосохранение, включая инвентари игроков между сессиями. Не рекомендуется для своих серверов и карт. Лучше пользоваться командами 'map debug save/load'.",
   "casualtiestogether_rule_desc_Permadeath": "Отключить воскрешение при переходе слоёв и через торговца. Чит-команды не затрагиваются.",
   "casualtiestogether_rule_desc_ReviveOnNextLevel": "Воскрешать мёртвых игроков при переходе на следующий слой.\nНе работает при перманентной смерти.",
   "casualtiestogether_rule_desc_ReviveFromTrader": "Разрешить торговцу «рекрутировать» случайного мёртвого игрока.\nНе работает при перманентной смерти.",
@@ -704,5 +704,17 @@
   "casualtiestogether_rule_name_UnchippedProximityChat": "Без чипа только близкий чат",
   "casualtiestogether_rule_name_VoicechatEnabled": "Включить голосовой чат",
   "casualtiestogether_rule_name_VoicechatQuality": "Качество голосового чата",
-  "casualtiestogether_rule_name_sv_cheats": "Разрешить чит-команды"
+  "casualtiestogether_rule_name_sv_cheats": "Разрешить чит-команды",
+  "casualtiestogether_chip_chipped": "С чипом",
+  "casualtiestogether_chip_unchipped": "Без чипа",
+  "casualtiestogether_gameset_casualtiestogether_throwfriend": "МП: бросить",
+  "casualtiestogether_setting_general_suppress_achievements": "Отключить получение достижений",
+  "casualtiestogether_rule_name_ThrowFriends": "Бросать несомого",
+  "casualtiestogether_rule_desc_ThrowFriends": "Позволяет бросать несомых товарищей (Yeet).",
+  "casualtiestogether_rule_name_RagdollImpact": "Столкновения рэгдолла",
+  "casualtiestogether_rule_desc_RagdollImpact": "Когда игрок находится в состоянии рэгдолла и движется быстрее шага, его конечности бьют других игроков как падающие ящики. Milky бьёт слабее, а Dune — сильнее. Удержание клавиши переноски даёт неуязвимость, чтобы можно было безопасно поймать игрока. Переносимый игрок никого не задевает, пока его не отпустят.",
+  "casualtiestogether_rule_name_LobbyTimeoutSeconds": "Таймаут подключения к лобби",
+  "casualtiestogether_rule_desc_LobbyTimeoutSeconds": "Максимальное время ожидания Steam (в секундах, 5–120) при подключении и рукопожатии до разрыва по таймауту. Увеличьте значение, если игроки не успевают подключиться.",
+  "casualtiestogether_rule_name_TeammateListDisabled": "Отключить список команды",
+  "casualtiestogether_rule_desc_TeammateListDisabled": "Когда включено, никто не может открыть список команды, использовать его горячие клавиши или видеть номера слотов."
 }

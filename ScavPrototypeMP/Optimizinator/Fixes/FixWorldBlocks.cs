@@ -10,7 +10,8 @@ namespace KrokV5Optimization;
 /// a new layer allocated a fresh worldBlocks ushort[,] and fluid byte[,] even when the size matched.
 /// same width and height clear the old maps. a real size change still allocates.
 /// </summary>
-internal static class FixWorldBlocks
+// 供跨程序集 Transpiler 生成的 DMD 调用 RentBlocks/RentFluid，类型与方法必须保持 public
+public static class FixWorldBlocks
 {
 	internal static long BlocksReused;
 	internal static long FluidReused;
@@ -86,7 +87,7 @@ internal static class FixWorldBlocks
 	}
 
 	// clear and return the existing map when the new layer is the same size.
-	static ushort[,] RentBlocks(int width, int height)
+	public static ushort[,] RentBlocks(int width, int height)
 	{
 		WorldGeneration gen = _gen;
 		if (gen != null)
@@ -103,7 +104,7 @@ internal static class FixWorldBlocks
 	}
 
 	// same as RentBlocks, for FluidManager.fluid.
-	static byte[,] RentFluid(int width, int height)
+	public static byte[,] RentFluid(int width, int height)
 	{
 		FluidManager manager = FluidManager.main;
 		if (manager != null)

@@ -124,8 +124,11 @@ public class SettingDeclarerThingyChoiceAttribute : SettingDeclarerThingyBaseAtt
 
 
 
-public static class Amogus {
-    //what is this
+public static class GeneralSettings {
+#if FULLGAME
+    [SettingDeclarerThingyBool("setting_general_suppress_achievements")]
+    public static bool SuppressAchievements = false;
+#endif
 }
 
 
@@ -178,7 +181,7 @@ public static class UIMainMenu {
     }
 
 
-    // 已移除内置 Skins 子系统及其对 CUCoreLib 的强门禁依赖，联机主按钮直接保持可用状态
+    // 已移除内置外观替换子系统及其外部核心库门禁依赖，联机主按钮直接保持可用状态
     internal static void ApplyMpMenuButton(bool open) {
         if (UIManager.MP_MENU_BUTTON == null) {
             return;
@@ -1063,6 +1066,7 @@ public static class UIMainMenu {
             GUILayout.FlexibleSpace();
         }
         GUILayout.EndHorizontal();
+        DrawPlayerCountWarning(r2.width);
 
 
         GUI.skin.label.alignment = TextAnchor.UpperLeft;
@@ -1229,7 +1233,7 @@ public static class UIMainMenu {
             } else {
                 GUILayout.BeginHorizontal(GUILayout.Height(bigheight));
                 {
-                    if (Net.IsServer) {
+                    if (!Net.IsRunning || Net.IsServer) {
                         if (GUILayout.Button(Lang.Get("mmct_serveroptions"))) {
                             _DO_SERVER_CONFIG = true;
                         }
@@ -1635,6 +1639,8 @@ public static class UIMainMenu {
                         log.error($"_GUI___ConnectionSecondPanel_ContentRender_RenderRulesList: \nFLD: {fld} \n{e.ToString()}");
                     }
                     GUILayout.EndHorizontal();
+                    if (fld.Name == nameof(MultiplayerGameRules.PLAYER_COUNT_LIMIT))
+                        DrawPlayerCountWarning(r2.width - GUI.skin.verticalScrollbar.fixedWidth);
                 }
             }
             _GUI____RenderRuleField_last_max_width = Mathf.Min(r2.width * 0.5f, _GUI____RenderRuleField_cur_max_width);
@@ -1643,6 +1649,25 @@ public static class UIMainMenu {
 
         GUILayout.EndScrollView();
 
+    }
+
+    const string PlayerCountWarning = "Multiplayer is not balanced for groups of players over 10. Performance is also no longer guaranteed. A higher cap than 5-6 is not advised!";
+
+    static void DrawPlayerCountWarning(float width) {
+        if (Multiplayer.PLAYER_COUNT_LIMIT <= 10 || width <= 1f)
+            return;
+        var style = new GUIStyle(GUI.skin.label) {
+            wordWrap = true,
+            alignment = TextAnchor.UpperLeft,
+            stretchWidth = false
+        };
+        style.margin = new RectOffset(0, 0, style.margin.top, style.margin.bottom);
+        var content = FixGuiContent.Content(PlayerCountWarning, 19);
+        float height = style.CalcHeight(content, width);
+        var color = GUI.color;
+        GUI.color = Color.red;
+        GUILayout.Label(content, style, GUILayout.Width(width), GUILayout.MaxWidth(width), GUILayout.Height(height));
+        GUI.color = color;
     }
 
     static string _GUI____RenderRuleField_search = "";
@@ -2290,7 +2315,7 @@ public static class UIMainMenu {
         gui_func = _GUI___SettingsGeneral,
         on_open = () => { },
         on_reset = () => { },
-        settings_origin = typeof(Amogus)
+        settings_origin = typeof(GeneralSettings)
     };
     internal static SettingsTab _gui_setting_tab = new SettingsTab {
         name = "mmst_gui",

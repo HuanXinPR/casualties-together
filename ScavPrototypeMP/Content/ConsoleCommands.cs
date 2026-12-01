@@ -27,6 +27,38 @@ using UnityEngine.Experimental.Rendering.Universal;
 namespace Together;
 
 
+// the console reads argAutofill live. named debug folders are filled in when that word is the one being typed.
+[HarmonyPatch(typeof(ConsoleScript), "HandleDescriptionText")]
+static class ConsoleScript_HandleDescriptionText_MapNames_MultiplayerPatch {
+    static void Prefix(string[] args) {
+        if (args == null || args.Length < 4 || args[0] != "map" || args[1] != "debug")
+            return;
+        if (args[2] != "load" && args[2] != "save")
+            return;
+        Command map = ConsoleScript.SearchExact("map");
+        if (map == null || map.argAutofill == null)
+            return;
+        map.argAutofill[2] = DebugMapNameSuggestions();
+    }
+
+    static List<string> DebugMapNameSuggestions() {
+        var names = new List<string>();
+        string root = SavesystemPatch.mpdebugfolder;
+        if (!Directory.Exists(root))
+            return names;
+        foreach (string dir in Directory.GetDirectories(root)) {
+            string name = Path.GetFileName(dir);
+            if (!SavesystemPatch.ValidDebugMapName(name))
+                continue;
+            if (!File.Exists(Path.Combine(dir, "world_tiles.bin")))
+                continue;
+            names.Add(name);
+        }
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        return names;
+    }
+}
+
 [HarmonyPatch(typeof(ConsoleScript), nameof(ConsoleScript.RegisterAllCommands))]
 static class ConsoleScript_RegisterAllCommands_MultiplayerPatch {
     static void Postfix() {
@@ -277,6 +309,40 @@ public class Con : CasualtiesTogetherSingleton {
             throw new Exception("Client can't do that.");
         }
     }
+    public static void ConFailIfNotHost() {
+        if (!Net.IsRunning) {
+            return;
+        }
+        if (Net.IsClient || !Net.IsServer) {
+            throw new Exception("Only the host can do that.");
+        }
+        ScavPlayer caller = GetCommandCallerPlayer();
+        if (caller != null && !caller.IsHost) {
+            throw new Exception("Only the host can do that.");
+        }
+    }
+
+    static bool _healReceiver;
+
+    static void HealBody(Body body) {
+        if (body == null) {
+            return;
+        }
+        body.ResetHealth();
+        if (Net.IsServer && body.TryGetNetBody(out NetBody nb)) {
+            MedicalSync.ForceHealth(nb);
+        }
+    }
+
+    static void OnClientHeal(ScavPlayer plr, LiteNetLib.Utils.NetDataReader reader) {
+        if (plr == null || plr.body == null) {
+            return;
+        }
+        if (!CanCheat()) {
+            return;
+        }
+        HealBody(plr.body);
+    }
     public static void ConFailIfNetworkIsRunningAndIsServer() {
         if (Net.IsRunning && Net.IsServer) {
             throw new Exception("Server can't do that.");
@@ -446,6 +512,7 @@ public class Con : CasualtiesTogetherSingleton {
 
     public static bool _DEV_TELEKINESIS = false;
     public static GameObject _DEV_TELEKINESIS_OBJECT = null;
+    public static bool _DEV_MOVETOOL = false;
 
 
     public static GameObject SpawnThingOnPlayer(string resourceid, Body body = null, bool give_it_to_em = false, GameObject container = null) {
@@ -874,9 +941,21 @@ public class Con : CasualtiesTogetherSingleton {
 
             Command heal = ConsoleScript.SearchExact("heal");
             if (heal == null) throw new Exception("vanilla command 'heal' missing");
+            if (!_healReceiver) {
+                _healReceiver = true;
+                Multiplayer.RegisterCustomServerReceiver("together.heal", OnClientHeal);
+            }
             heal.action = delegate (string[] args) {
 
                 con.CheckForWorld();
+
+                // a client heal used to rewrite only their copy. the next host snapshot put it back.
+                if (Net.IsRunning && Net.IsClient && args.Length <= 1) {
+                    LiteNetLib.Utils.NetDataWriter writer = Multiplayer.CreateNamedWriter("together.heal");
+                    Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
+                    con.LogToConsole("Healed the player.");
+                    return;
+                }
 
                 if (args.Length > 1 && Net.IsRunning) {
                     ConFailIfNetworkIsRunningAndIsClient();
@@ -890,7 +969,7 @@ public class Con : CasualtiesTogetherSingleton {
                             con.LogToConsole($"ERROR: Heal: {plr.playerName} has no body.");
                             return;
                         }
-                        plr.body.ResetHealth();
+                        HealBody(plr.body);
 
                         if (!everyone) {
                             con.LogToConsole("Healed: " + plr.playerName);
@@ -911,7 +990,7 @@ public class Con : CasualtiesTogetherSingleton {
                         con.LogToConsole("ERROR: Heal: no local body.");
                         return;
                     }
-                    PlayerCamera.main.body.ResetHealth();
+                    HealBody(PlayerCamera.main.body);
                     con.LogToConsole("Healed the player.");
                 }
 
@@ -1066,15 +1145,15 @@ public class Con : CasualtiesTogetherSingleton {
 
                         switch (args[1]) {
                             case "str":
-                            plr.body.skills.AddExp(0, num5);
+                            SkillSync.HostGrant(plr.body, 0, num5);
                             con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} strength experience.");
                             break;
                             case "res":
-                            plr.body.skills.AddExp(1, num5);
+                            SkillSync.HostGrant(plr.body, 1, num5);
                             con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} resilience experience.");
                             break;
                             case "int":
-                            plr.body.skills.AddExp(2, num5);
+                            SkillSync.HostGrant(plr.body, 2, num5);
                             con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} intelligence experience.");
                             break;
                             default:
@@ -1784,6 +1863,49 @@ public class Con : CasualtiesTogetherSingleton {
             }, null));
 
 
+            RegisterCommand(new Command("timedcommand", "MP - announce a command that will run after a delay", (string[] splited) => {
+                ConFailIfNetworkNotRunning();
+                ConFailIfNetworkIsRunningAndIsClient();
+                Con.con.CheckArgumentCount(splited, 3);
+
+                if (!int.TryParse(splited[1], out var seconds) || seconds <= 0)
+                    throw new Exception("The delay must be a positive integer.");
+
+                var title = splited[2].Replace('_', ' ');
+                var command = splited[3].Replace('_', ' ');
+
+                ConsoleScript.instance.StartCoroutine(CountdownCoro(seconds, title, command));
+
+                return;
+
+                static IEnumerator CountdownCoro(int seconds, string title, string command) {
+                    var deadline = Time.realtimeSinceStartup + seconds;
+                    var prevRemaining = seconds;
+
+                    Chat.Server_ChatAnnouncement($"{title} in {seconds} seconds!");
+
+                    while (true) {
+                        yield return null;
+                        if (!Net.IsRunning || Net.IsClient)
+                            yield break;
+
+                        var remaining = (int)Mathf.Ceil(deadline - Time.realtimeSinceStartup);
+                        if (remaining <= 0)
+                            break;
+
+                        if (remaining != prevRemaining) {
+                            prevRemaining = remaining;
+                            // Announcement every minute -> every 15 seconds -> every second
+                            if (remaining <= 10 || (remaining <= 60 ? remaining % 15 == 0 : remaining % 60 == 0)) {
+                                Chat.Server_ChatAnnouncement($"{title} in {remaining} seconds!");
+                            }
+                        }
+                    }
+
+                    Chat.Server_ChatAnnouncement($"{title}!!!");
+                    Con.con.RunCommandString(command);
+                }
+            }, null, ("delay", "execution delay in seconds"), ("title", "title to use for the chat announcements"), ("command", "command to run")));
 
             RegisterCommand(new Command("mpopenmenu", "MP", (string[] splited) => {
                 ConFailIfNetworkIsRunningAndIsClient();
@@ -1832,6 +1954,29 @@ public class Con : CasualtiesTogetherSingleton {
 
                 ConsoleScript.instance.LogToConsole($"Set fluid {realpos.x} {realpos.y} id to {fluidid} ({FluidManager.WorldFluidToLiquidID[fluidid]})");
             }, null));
+
+            RegisterCommand_LocalOnly(new Command("setworldspawn", "MP - spawn new players at a point saved with this level", (string[] splited) => {
+                ConFailIfNetworkIsRunningAndIsClient();
+                ConFailIfCheatsDisabled();
+                con.CheckForWorld();
+                con.CheckArgumentCount(splited, 1);
+                string which = splited[1].ToLowerInvariant();
+                Vector2 pos;
+                if (which == "self") {
+                    Body body = Util.GetLocalBody();
+                    if (body == null)
+                        throw new Exception("No local body.");
+                    pos = body.transform.position;
+                } else if (which == "cursor") {
+                    pos = Util.GetCursorWorldPos();
+                } else {
+                    throw new Exception("Expected self or cursor.");
+                }
+                WorldSpawn.Assign(pos);
+                con.LogToConsole($"World spawn set to {pos.x:0.0}, {pos.y:0.0}");
+            }, new Dictionary<int, List<string>> {
+                { 0, new List<string> { "self", "cursor" } },
+            }, ("where", "self or cursor")));
 
             RegisterCommand_LocalOnly(new Command("spawnpoint", "MP-SERVER- Set default spawn point. (It resets after world generates)", (string[] splited) => {
                 ConFailIfCheatsDisabled();
@@ -2090,30 +2235,62 @@ public class Con : CasualtiesTogetherSingleton {
                 ConsoleScript.instance.LogToConsole($"skybg {WorldMP.HasSkyBackground()} ");
             }, null, ("color", "skyColor"), ("float", "rainIntensity")));
 
-            RegisterCommand_LocalOnly(new Command("snowbg", "MP dev", (string[] splited) => {
+            RegisterCommand(new Command("snowbg", "MP dev", (string[] splited) => {
+                ConFailIfNotHost();
+                if (PlayerCamera.main == null || PlayerCamera.main.backgroundSnow == null) {
+                    ConsoleScript.instance.LogToConsole("snowbg unavailable");
+                    return;
+                }
                 var target = !PlayerCamera.main.backgroundSnow.activeSelf;
                 if (splited.Length > 1) {
                     target = ParseBool01(splited[1]);
                 }
-                PlayerCamera.main.backgroundSnow.SetActive(target);
-
+                WorldMP.SetSnowBackground(target, true);
                 ConsoleScript.instance.LogToConsole($"snowbg {PlayerCamera.main.backgroundSnow.activeSelf} ");
+            }, null));
+
+            RegisterCommand(new Command("crimsonbg", "MP dev", (string[] splited) => {
+                ConFailIfNotHost();
+                var world = WorldGeneration.world;
+                if (world == null || world.crimsonParticle == null) {
+                    ConsoleScript.instance.LogToConsole("crimsonbg unavailable");
+                    return;
+                }
+                var target = !world.crimsonParticle.activeSelf;
+                if (splited.Length > 1) {
+                    target = ParseBool01(splited[1]);
+                }
+                WorldMP.SetCrimsonBackground(target, true);
+                ConsoleScript.instance.LogToConsole($"crimsonbg {world.crimsonParticle.activeSelf} ");
             }, null));
 
             RegisterCommand(new Command("map", "MP dev", (string[] splited) => {
                 ConFailIfNetworkIsRunningAndIsClient();
-                ConFailIfNotInMainMenu();
 
                 var m = "debug";
                 if (splited.Length > 1) {
                     m = splited[1];
                 }
+                var sub = splited.Length > 2 ? splited[2] : "start";
+                string mapName = splited.Length > 3 ? splited[3] : null;
+
+                if (m == "debug" && sub == "save") {
+                    WorldMP.SaveDebugMapNow(mapName);
+                    return;
+                }
+
+                ConFailIfNotInMainMenu();
 
                 var prs = PreRunScript.instance;
 
                 if (m == "debug") {
-                    log.l("Loading debug world");
-                    WorldMP.LoadDebugWorld();
+                    if (sub == "load") {
+                        log.l("Loading saved debug world");
+                        WorldMP.LoadSavedDebugWorld(mapName);
+                    } else {
+                        log.l("Starting a new debug world");
+                        WorldMP.StartDebugWorld();
+                    }
                 } else if (m == "tutorial") {
                     log.l("Loading tutorial world");
                     prs.StartTutorial();
@@ -2126,9 +2303,15 @@ public class Con : CasualtiesTogetherSingleton {
                         prs.StartRun();
                     }
                 }
-            }, new Dictionary<int, List<string>> { { 0,
-                new List<string> { "debug", "tutorial", "vanilla" }
-            } }));
+            }, new Dictionary<int, List<string>> {
+                { 0, new List<string> { "debug", "tutorial", "vanilla" } },
+                { 1, new List<string> { "start", "load", "save", "loadsave" } },
+                { 2, new List<string>() },
+            },
+                ("mode", "debug, tutorial, or vanilla"),
+                ("action", "start, load, or save"),
+                ("name", "letters and numbers, for a named debug map")
+            ));
 
             RegisterCommand_LocalOnly(new Command("novisioneffect", "MP", (string[] splited) => {
                 ref bool val = ref _DEV_NO_VISION_EFFECT;
@@ -2154,9 +2337,29 @@ public class Con : CasualtiesTogetherSingleton {
                 if (target) {
                     ConFailIfNetworkIsRunningAndIsClient();
                     ConFailIfCheatsDisabled();
+                    _DEV_MOVETOOL = false;
+                    MoveTool.Drop();
                 }
                 val = target;
                 ConsoleScript.instance.LogToConsole($"telekinesis {val}");
+            }, null));
+
+            RegisterCommand_LocalOnly(new Command("movetool", "MP dev - snap, rotate, and scale props", (string[] splited) => {
+                ref bool val = ref _DEV_MOVETOOL;
+                var target = !val;
+                if (splited.Length > 1) {
+                    target = ParseBool01(splited[1]);
+                }
+                if (target) {
+                    ConFailIfNetworkIsRunningAndIsClient();
+                    ConFailIfCheatsDisabled();
+                    _DEV_TELEKINESIS = false;
+                    _DEV_TELEKINESIS_OBJECT = null;
+                }
+                val = target;
+                if (!val)
+                    MoveTool.Drop();
+                ConsoleScript.instance.LogToConsole($"movetool {val}");
             }, null));
 
 
@@ -2274,7 +2477,7 @@ public class Con : CasualtiesTogetherSingleton {
 
                 var msg = String.Join(" ", splited.Skip(1));
 
-                win32windowtitlechanger.SetTitle(msg);
+                Win32Util.SetTitle(msg);
 
                 con.LogToConsole($"win32windowtitlechanger.SetTitle(\"{msg}\")");
             }, null, ("string", "message")));
@@ -2840,7 +3043,7 @@ public class Con : CasualtiesTogetherSingleton {
                 ConFailIfNetworkIsRunningAndIsClient();
 
                 con.CheckArgumentCount(splited, 1);
-                Multiplayer.PLAYER_COUNT_LIMIT = (byte)Mathf.Clamp(con.ParseInt(splited[1]), 0, 251);
+                Multiplayer.PLAYER_COUNT_LIMIT = (byte)Mathf.Clamp(con.ParseInt(splited[1]), 0, Multiplayer.CONST_MAX_POSSIBLE_PLAYER_COUNT);
 
                 con.LogToConsole($"Set player count limit to: {Multiplayer.PLAYER_COUNT_LIMIT}");
 
@@ -3205,7 +3408,7 @@ public class Con : CasualtiesTogetherSingleton {
 
 
 
-    public static HashSet<string> localonly_commands = new HashSet<string>{
+    public static HashSet<string> localonly_commands = new HashSet<string> (StringComparer.OrdinalIgnoreCase) {
         "clear",
         "noclip",
         "copylog",
@@ -3225,7 +3428,7 @@ public class Con : CasualtiesTogetherSingleton {
         "setconsoleheight",
         "setconsolecolor",
     };
-    public static HashSet<string> banned_admin_commands = new HashSet<string>{
+    public static HashSet<string> banned_admin_commands = new HashSet<string> (StringComparer.OrdinalIgnoreCase) {
         "noclip",
         "volume",
         "musicvolume",
@@ -3244,6 +3447,8 @@ public class Con : CasualtiesTogetherSingleton {
         "framerate",
         "setconsoleheight",
         "setconsolecolor",
+        "openfolder",
+        "nukeplayerprefs"
     };
 
 
@@ -3263,66 +3468,76 @@ public class Con : CasualtiesTogetherSingleton {
 
     static bool SanitizeClientAdminCommand(ScavPlayer plr, ref string[] args, Vector2 cursorpos) {
         var realcomm = ConsoleScript.SearchExact(args[0]);
-        if (realcomm != null) {
-            try {
-                if (realcomm.name == "repeat") {
-                    var commands = args[3];
-                    foreach (var item in commands.Split(';')) {
-                        var splited = item.Replace('_', ' ').Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (splited.Length > 0) {
-                            if (Server_CheckBannedCommand(plr, splited[0])) {
-                                return false;
-                            }
-                        }
-                    }
-                } else if (realcomm.name == "spawn") {
-                    if (args.Length == 2) {
-                        args = args.AddToArray("cursor");
-                    }
-                }
-
-            } catch (Exception e) {
-                log.error($"SERVER: REQUEST FROM {plr} TO TryExecuteCommand \n" + e.ToString());
-                return false;
-            }
-
-            // just in case keep the old parser here
-            try {
-                for (int i = 0; i < Math.Min(args.Length - 1, realcomm.argDescription.Length); i++) {
-                    ref string arg = ref args[i + 1];
-                    if (realcomm.argDescription[i].shortDesc.StartsWith("position")) {
-                        if (arg == "cursor") {
-                            arg = $"{cursorpos.x.ToString(CultureInfo.InvariantCulture)},{cursorpos.y.ToString(CultureInfo.InvariantCulture)}";
-                        } else if (arg == "player") {
-                            arg = $"plr:id:{plr.playerId}";
-                        } else if (TryGetTaggedPlayerName(arg, out var realname)) {
-                            if (realname == "@m") {
-                                arg = $"plr:id:{plr.playerId}";
-                            } else if (realname == "@c") {
-                                var aaaa = GetBodyForCommandOnCursor(cursorpos, true);
-                                if (aaaa != null && aaaa.IsPlayer) {
-                                    arg = $"plr:id:{aaaa.plr.playerId}";
-                                }
-                            }
-                        }
-                    } else if (realcomm.argDescription[i].shortDesc.StartsWith("player")) {
-                        if (arg == "@m") {
-                            arg = $"id:{plr.playerId}";
-                        } else if (arg == "@c") {
-                            var aaaa = GetBodyForCommandOnCursor(cursorpos, true);
-                            if (aaaa != null && aaaa.IsPlayer) {
-                                arg = $"id:{aaaa.plr.playerId}";
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                log.error($"SERVER: REQUEST FROM {plr} TO TryExecuteCommand \n" + e.ToString());
-                return false;
-            }
-
-
+        if (realcomm == null) {
+            return true;
         }
+
+        if (Server_CheckBannedCommand(plr, realcomm.name))
+            return false;
+
+        // Making sure that custom commands do not execute banned commands would require
+        // getting the command string from the command.action delegate,
+        // since it's not stored but captured as a value. UGH!!!
+        if (realcomm.custom) {
+            log.sus($"{plr} tried to execute a custom command: {realcomm.name}");
+            return false;
+        }
+
+        if (realcomm.name is "repeat" or "timedcommand" or "createvote") {
+            var commandsArgIdx = realcomm.name == "createvote" ? 1 : 3;
+            var commands = args[commandsArgIdx];
+
+            var list = new List<string>();
+            foreach (var item in commands.Split(';')) {
+                var split = item.Replace('_', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (split.Length <= 0) {
+                    continue;
+                }
+                if (!SanitizeClientAdminCommand(plr, ref split, cursorpos)) {
+                    return false;
+                }
+                var joined = string.Join('_', split);
+                list.Add(joined);
+            }
+            args[commandsArgIdx] = string.Join(';', list);
+
+        } else if (realcomm.name == "spawn") {
+            if (args.Length == 2) {
+                args = args.AddToArray("cursor");
+            }
+        }
+
+        // Replace player-relative selectors with global ones
+        // This is important for commands like 'repeat 10 1 give_@m_fentanyl', which would otherwise always give items to the host
+        for (int i = 0; i < Math.Min(args.Length - 1, realcomm.argDescription.Length); i++) {
+            ref string arg = ref args[i + 1];
+            if (realcomm.argDescription[i].shortDesc.StartsWith("position")) {
+                if (arg == "cursor") {
+                    arg = $"{cursorpos.x.ToString(CultureInfo.InvariantCulture)},{cursorpos.y.ToString(CultureInfo.InvariantCulture)}";
+                } else if (arg == "player") {
+                    arg = $"plr:id:{plr.playerId}";
+                } else if (TryGetTaggedPlayerName(arg, out var realname)) {
+                    if (realname == "@m") {
+                        arg = $"plr:id:{plr.playerId}";
+                    } else if (realname == "@c") {
+                        var aaaa = GetBodyForCommandOnCursor(cursorpos, true);
+                        if (aaaa != null && aaaa.IsPlayer) {
+                            arg = $"plr:id:{aaaa.plr.playerId}";
+                        }
+                    }
+                }
+            } else if (realcomm.argDescription[i].shortDesc.StartsWith("player")) {
+                if (arg == "@m") {
+                    arg = $"id:{plr.playerId}";
+                } else if (arg == "@c") {
+                    var aaaa = GetBodyForCommandOnCursor(cursorpos, true);
+                    if (aaaa != null && aaaa.IsPlayer) {
+                        arg = $"id:{aaaa.plr.playerId}";
+                    }
+                }
+            }
+        }
+
         return true;
     }
 
@@ -3331,33 +3546,36 @@ public class Con : CasualtiesTogetherSingleton {
         reader.Get(out string command);
         reader.Get(out Vector2 cursorpos);
 
-        if (ScavPlayer.TryGetPlayerFromClientId(clientId, out var plr)) {
-            if (server_admins.Contains(plr) || plr.ServerPlayerState.admin_privilege) {
-                var args = command.Trim().Split(' ');
-
-                if (Server_CheckBannedCommand(plr, args[0])) {
-                    return;
-                }
-
-                if (!SanitizeClientAdminCommand(plr, ref args, cursorpos)) {
-                    return;
-                }
-
-
-                log.l($"[<color=red>ADMIN</color>] {plr} executes \"{String.Join(" ", args)}\"");
-
-                try {
-                    CommandCallerPlayer = plr;
-                    CommandCallerPlayer.CursorWorldPos = cursorpos;
-                    ConsoleScript.instance.TryExecuteCommand(args, false);
-                } catch (Exception e) {
-                    log.error($"SERVER: REQUEST FROM {plr} TryExecuteCommand \n" + e.ToString());
-                }
-                CommandCallerPlayer = null;
-
-            }
+        if (!ScavPlayer.TryGetPlayerFromClientId(clientId, out var plr)) {
+            return;
         }
 
+        if (!server_admins.Contains(plr) && !plr.ServerPlayerState.admin_privilege) {
+            return;
+        }
+
+        var args = command.Trim().Split(' ');
+
+        try {
+            if (!SanitizeClientAdminCommand(plr, ref args, cursorpos)) {
+                return;
+            }
+        } catch (Exception e) {
+            log.error($"SERVER: REQUEST FROM {plr} TO TryExecuteCommand \n" + e.ToString());
+            return;
+        }
+
+
+        log.l($"[<color=red>ADMIN</color>] {plr} executes \"{string.Join(" ", args)}\"");
+
+        try {
+            CommandCallerPlayer = plr;
+            CommandCallerPlayer.CursorWorldPos = cursorpos;
+            ConsoleScript.instance.TryExecuteCommand(args, false);
+        } catch (Exception e) {
+            log.error($"SERVER: REQUEST FROM {plr} TryExecuteCommand \n" + e.ToString());
+        }
+        CommandCallerPlayer = null;
     }
 
     [ServerReceiver((byte)NetmsgId.SERVER_Console_ActivateAdminMode)]
@@ -3437,7 +3655,10 @@ public class Con : CasualtiesTogetherSingleton {
                 player_colon_plrlist[i] = "plr:" + player_colon_plrlist[i];
             }
 
-            List<string> allmacros = new List<string> { "@c", "@a", "@o", "@r", "@m" };
+            List<string> allmacros = new List<string> { "@c", "@a", "@o", "@r", "@m", "@team:" };
+#if FULLGAME
+            allmacros.Add("@species:");
+#endif
             allmacros.AddRange(plrlist);
             macros_plus_plrlist = allmacros.ToList();
         }
@@ -3632,7 +3853,23 @@ public class Con : CasualtiesTogetherSingleton {
         if (plrname.StartsWith('@') && (allowMacros || loweredPlrname == "@c")) {
 
             if (!onlyOne) {
-                if (loweredPlrname == "@a") { // all players
+                if (loweredPlrname.TryTrimStart("@team:", out var team, true)) {
+                    if (team.Length == 0)
+                        return list;
+                    if (team.StartsWith('#') && Color24.TryParseHex(team, out var teamColor)) {
+                    } else if (TryGetPlayerFromPartialName(plrname.Substring("@team:".Length), out var plr, toFilter)) {
+                        teamColor = plr.playerColor;
+                    } else {
+                        return list;
+                    }
+                    return toFilter.Where(x => x.playerColor == teamColor).ToList();
+#if FULLGAME
+                } else if (loweredPlrname.TryTrimStart("@species:", out var species, true)) {
+                    if (!TryParseSpeciesArg(species, out var chr))
+                        return list;
+                    return toFilter.Where(x => x.body != null && x.body.charType == chr).ToList();
+#endif
+                } else if (loweredPlrname == "@a") { // all players
                     return toFilter;
                 } else if (loweredPlrname == "@o") { // all players except caller
                     toFilter.Remove(caller);
@@ -3680,18 +3917,10 @@ public class Con : CasualtiesTogetherSingleton {
         } else {
 
             if (plrname.TryTrimStart("body:", out var bodyId, true)) {
-                if (ushort.TryParse(bodyId, out var bodyNetId) && NetBody.TryGetNetBodyFromId(bodyNetId, out var nb) && nb.IsPlayer) {
+                if (ushort.TryParse(bodyId, out var bodyNetId) && NetBody.TryGetNetBodyFromId(bodyNetId, out var nb) && nb.IsPlayer && toFilter.Contains(nb.plr)) {
                     list.Add(nb.plr);
                     return list;
                 }
-            } else if (!onlyOne && plrname.TryTrimStart("team:", out var team, true)) {
-                if (Color24.TryParseHex(team, out var teamColor)) {
-                } else if (TryGetPlayerFromPartialName(plrname, out var plr, toFilter)) {
-                    teamColor = plr.playerColor;
-                } else {
-                    return list;
-                }
-                return toFilter.Where(x => x.playerColor == teamColor).ToList();
             } else {
                 if (TryGetPlayerFromPartialName(plrname, out var plr, toFilter)) {
                     list.Add(plr);
@@ -4376,7 +4605,7 @@ public class Con : CasualtiesTogetherSingleton {
                 if (splited.Count() < 3) {
                     return $"expected a number ";
                 } else {
-                    Multiplayer.PLAYER_COUNT_LIMIT = (byte)Mathf.Clamp((ushort.Parse(splited[2])), 0, 251);
+                    Multiplayer.PLAYER_COUNT_LIMIT = (byte)Mathf.Clamp((ushort.Parse(splited[2])), 0, Multiplayer.CONST_MAX_POSSIBLE_PLAYER_COUNT);
                     return $"Set player count limit to: {Multiplayer.PLAYER_COUNT_LIMIT} ";
                 }
 

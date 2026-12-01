@@ -569,6 +569,8 @@ public class ServerMain : MonoBehaviour {
 
             if (!pb.body.alive && Multiplayer.rules.LateJoinSpectate) {
                 // dont give them any spawn location, cuz they were moved to outside of the map
+            } else if (MapPoses.TryApply(pb.body)) {
+                // this player was placed on the saved debug map.
             } else {
                 if (plr.ServerPlayerState.did_give_spawn_location_from_a_save) {
                     plr.ServerPlayerState.did_give_spawn_location_from_a_save = false;
@@ -668,6 +670,12 @@ public class ServerMain : MonoBehaviour {
 
 
     public static void LateSpawnLocation(NetBody b) {
+        if (WorldSpawn.Applies(WorldGeneration.world)) {
+            b.SetBodyPosition(WorldSpawn.Pos);
+            if (b != null && b.plr != null)
+                PlayerCheckpoint.ReclaimGear(b.plr.playerId);
+            return;
+        }
         var pb = GetPlayerBodyHostOrAnyoneAlive(b.plr, b);
         var shouldSpawnOnPlayer = Multiplayer.rules.SpawnOnPlayer && pb != null && pb.body.alive;
 
@@ -1504,8 +1512,11 @@ public class ServerMain : MonoBehaviour {
 #if FULLGAME
             // one player at the top starts the scroller. autocontinue must not skip it.
             if (FullgameWorldCompat.IsAscentLayer()) {
-                ConcurrentEndings.Server_TryStartAscentCutscene();
-                return;
+                if (Net.IsServer) {
+                    ConcurrentEndings.Server_TryStartAscentCutscene();
+                    return;
+                }
+                ConcurrentEndings.TickLocalAscent();
             }
 #endif
             if (!WorldGeneration.world.doingRegen && !WorldGeneration.world.generatingWorld && WorldGeneration.world.worldExists) {
@@ -1709,12 +1720,21 @@ public class ServerMain : MonoBehaviour {
             && ItemSync.CheckIfBodyReachThisItem(si, giverNetBody.body)
             && KM.DistanceCheck(giverNetBody, receiverNetBody, 20)
         ) {
+            if (!Util.CanHandOff(giverNetBody.body, receiverNetBody.body, out string blocked)) {
+                giverPlr.Server_DoAlertSingle(Lang.MarkMsgAsLocaleKey(blocked));
+                return;
+            }
             var ici = ItemSync.ItemGetContainerInfo(si.item);
             if (ici.bodynpc != receiverNetBody) {// check if it's not already taken
 
                 if (receiverNetBody.body.conscious && receiverNetBody.IsPlayer) {
                     PromptPlayer(receiverNetBody.plr, "ITEM_OFFER", $"<body:{giverNetBody.netId}> <key:plrint_give_prompt>", $"<key:plrint_take_prompt> \"<item:{si.syncId}>\"?", (answer) => {
                         if (answer == 0) {
+                            // 接受弹窗存在延迟，落袋前二次校验双方距离与视线遮挡
+                            if (!Util.CanHandOff(giverNetBody.body, receiverNetBody.body, out string later)) {
+                                giverPlr.Server_DoAlertSingle(Lang.MarkMsgAsLocaleKey(later));
+                                return;
+                            }
                             if (ItemSync.ConfirmItemOffer(giverNetBody, receiverNetBody, si.item)) {
                                 ItemSync.ForcePickupItem(receiverNetBody, si.item);
 
@@ -1724,7 +1744,7 @@ public class ServerMain : MonoBehaviour {
                             giverPlr.Server_DoAlertSingle($"<bodyc:{receiverNetBody.netId}> <key:declined>.");
                         }
                     });
-                } else {
+                } else if (Util.CanHandOff(giverNetBody.body, receiverNetBody.body, out _)) {
                     ItemSync.ForcePickupItem(receiverNetBody, si.item);
                 }
 

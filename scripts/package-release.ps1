@@ -57,6 +57,11 @@ foreach ($dllName in $runtimeDllNames) {
     }
 }
 
+$nativeSteamIoDll = Join-Path $repoRoot "ScavPrototypeMP" "Native" "TogetherSteamIo.dll"
+if (-not (Test-Path -LiteralPath $nativeSteamIoDll)) {
+    throw "Required native Steam IO dependency missing: '$nativeSteamIoDll'."
+}
+
 $buildArgs = @()
 $isCi = ($env:CI -eq "true") -or ($env:GITHUB_ACTIONS -eq "true")
 if (-not [string]::IsNullOrWhiteSpace($GamePath)) {
@@ -282,6 +287,8 @@ foreach ($dllName in $runtimeDllNames) {
     $releaseZipEntries["BepInEx/plugins/Together/$dllName"] = $libFull
     $debugZipEntries["BepInEx/plugins/Together/$dllName"] = $libFull
 }
+$releaseZipEntries["BepInEx/plugins/Together/TogetherSteamIo.dll"] = $nativeSteamIoDll
+$debugZipEntries["BepInEx/plugins/Together/TogetherSteamIo.dll"] = $nativeSteamIoDll
 
 $releaseZipPath = Join-Path $OutputDir $releaseZipName
 $debugZipPath = Join-Path $OutputDir $debugZipName

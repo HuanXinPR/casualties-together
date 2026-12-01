@@ -145,6 +145,8 @@ public static class CraftCommit {
     static readonly List<byte> SeenLiquidId = new List<byte>();
     static readonly List<ushort> SeenLiquidMl = new List<ushort>();
     static readonly List<uint> _expiredAttempts = new List<uint>();
+    static float _scanAt;
+    const float ScanGap = 0.1f;
 
     internal static void Tick() {
         if (!Net.IsRunning) {
@@ -156,6 +158,10 @@ public static class CraftCommit {
         _running = true;
         if (_session == 0)
             _session = (uint)UnityEngine.Random.Range(1, int.MaxValue);
+
+        if (Time.unscaledTime < _scanAt)
+            return;
+        _scanAt = Time.unscaledTime + ScanGap;
 
         if (!Net.IsServer) {
             float now = Time.realtimeSinceStartup;
@@ -1225,7 +1231,9 @@ public static class CraftCommit {
             if (!known.RecipesHasCrafterBefore.Contains(recipe.index)) {
                 known.RecipesHasCrafterBefore.Add(recipe.index);
                 known.body.happiness += 1f;
-                known.body.skills.AddExp(2, 10f);
+                // TryMake is skipped while connected, so this is the only 10. the host is local and used to miss it.
+                SkillSync.HostGrant(known.body, 2, 10f);
+                MedicalSync.ForceHealth(known);
             }
             PlayerCheckpoint.SendCrafted(known);
         }

@@ -948,15 +948,25 @@ namespace Together {
             visiblebodies.Clear();
             if (!Net.IsServer || !Util.IsWorldGenerated())
                 return;
-            NetBody.GetBodiesInRadius(pos, 40f, visiblebodies);
-            if (ServerPlayerState != null && ServerPlayerState.is_loaded_in)
-                Server_SendRagdollPackets();
-            // 布娃娃姿态改由独立数据包直接投递，关闭 SyncGroup3 避免从原点插值造成的漂移与丢弃
+            NetPlayer viewer = BasePlayer != null ? BasePlayer.serverNetPlayer : null;
             foreach (SyncBody otherBody in Net.ServerEntityManager.GetEntities<SyncBody>()) {
                 if (otherBody == null)
                     continue;
+                // 布娃娃姿态改由独立数据包直接投递，关闭 SyncGroup3 避免从原点插值造成的漂移与丢弃
                 Net.ServerEntityManager.ToggleSyncGroup((byte)playerId, otherBody, SyncGroup.SyncGroup3, false);
+                bool near = viewer != null && otherBody.nb != null && SyncStep.Hot((Vector2)otherBody.nb.transform.position, viewer);
+                Net.ServerEntityManager.ToggleSyncGroup((byte)playerId, otherBody, SyncGroup.SyncGroup4, near);
+                if (near)
+                    visiblebodies.Add(otherBody.nb);
             }
+            foreach (BasePlayer pawn in Net.ServerEntityManager.GetEntities<BasePlayer>()) {
+                if (pawn == null || pawn.player == null)
+                    continue;
+                bool near = viewer != null && SyncStep.Hot(pawn.player.pos, viewer);
+                Net.ServerEntityManager.ToggleSyncGroup((byte)playerId, pawn, SyncGroup.SyncGroup4, near);
+            }
+            if (ServerPlayerState != null && ServerPlayerState.is_loaded_in)
+                Server_SendRagdollPackets();
         }
 
         // 向视野内客机单独下发附近布娃娃肢体快照，房主无需发给自己
@@ -976,8 +986,10 @@ namespace Together {
                 writer.Put((ushort)visible.netId);
                 int length = writer.Length;
                 ClientMain.WriteRagdollPacket(ref writer, visible.body);
-                writer.CompressWriter(length);
-                Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, playerId);
+                if (!OffMain.SendServer(DeliveryMethod.Unreliable, writer, length, playerId)) {
+                    writer.CompressWriter(length);
+                    Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, playerId);
+                }
             }
         }
 
@@ -999,6 +1011,9 @@ namespace Together {
 
             if (IsLocal) {
                 Util.SetUnchipped(unchipped);
+            }
+            if (Net.IsServer) {
+                PlayerCheckpoint.RememberChip(GetPersistentId(), unchipped);
             }
 
         }
@@ -1437,6 +1452,13 @@ namespace Together {
 #if TESTING
             if (log.verbose)   { log.l($"{this}: OnDestroy  {this.name}  islocal: {IsLocal}  hasbody: { body != null}"); }
 #endif
+
+            // 销毁角色前先通过 LeaveGear 清理仍引用该角色的同步记录，避免离房后残留悬空背包或物品副本
+            try {
+                LeaveGear.Release(this);
+            } catch (Exception e) {
+                log.error($"{nameof(ScavPlayer)}.{nameof(OnDestroy)}: leave gear: " + e.ToString());
+            }
 
             DestroyCharacterIfNoLocal();
 

@@ -302,7 +302,7 @@
   "casualtiestogether_rule_desc_SavePlayerState": "保留玩家断线时的角色健康等状态，供其重新加入时恢复。",
   "casualtiestogether_rule_desc_SavePlayerInventory": "保留断线玩家的物品，供其重新加入时恢复。关闭后，玩家断线时会掉落物品。",
   "casualtiestogether_rule_desc_SavePlayerPosition": "玩家重新加入时，尽可能恢复到断线前的位置。",
-  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "进入调试地图时使用正常的多人存档系统（读取并写入 mp_save）。关闭时，调试地图既不读取也不写入存档。",
+  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "开启后会自动存档，包括玩家在不同会话之间的物品栏。不建议用于自定义服务器或地图，建议改用 'map debug save/load' 命令。",
   "casualtiestogether_rule_desc_Permadeath": "禁用过层复活和商人招募复活；作弊命令不受此限制。",
   "casualtiestogether_rule_desc_ReviveOnNextLevel": "进入下一地层时复活已死亡的玩家。\n启用“永久死亡”后，此规则不生效。",
   "casualtiestogether_rule_desc_ReviveFromTrader": "允许通过商人的“招募”功能复活一名随机死亡玩家。\n启用“永久死亡”后，此规则不生效。",
@@ -704,5 +704,17 @@
   "casualtiestogether_rule_name_UnchippedProximityChat": "无芯片时仅接收附近聊天",
   "casualtiestogether_rule_name_VoicechatEnabled": "启用语音聊天",
   "casualtiestogether_rule_name_VoicechatQuality": "语音采样率档位",
-  "casualtiestogether_rule_name_sv_cheats": "允许作弊命令"
+  "casualtiestogether_rule_name_sv_cheats": "允许作弊命令",
+  "casualtiestogether_chip_chipped": "已植入芯片",
+  "casualtiestogether_chip_unchipped": "未植入芯片",
+  "casualtiestogether_gameset_casualtiestogether_throwfriend": "多人模式：投掷",
+  "casualtiestogether_setting_general_suppress_achievements": "屏蔽成就解锁",
+  "casualtiestogether_rule_name_ThrowFriends": "投掷同伴",
+  "casualtiestogether_rule_desc_ThrowFriends": "背负同伴时可按投掷键将其扔出去（Yeet）。",
+  "casualtiestogether_rule_name_RagdollImpact": "布娃娃碰撞",
+  "casualtiestogether_rule_desc_RagdollImpact": "当玩家处于布娃娃状态且移动速度超过步行速度时（例如摔落或被投掷），其肢体会像坠落的箱子一样撞击其他玩家。Milky 造成的撞击较轻，Dune 造成的撞击较重。按住搬运键接住玩家可免受此类撞击伤害。被搬运的玩家在放下前不会撞击他人。",
+  "casualtiestogether_rule_name_LobbyTimeoutSeconds": "大厅连接超时",
+  "casualtiestogether_rule_desc_LobbyTimeoutSeconds": "Steam 等待初次连接与握手完成的最长超时时间（5–120 秒）。如果玩家进房时常在握手完成前超时断线，可适当调高此值。",
+  "casualtiestogether_rule_name_TeammateListDisabled": "禁用队友列表",
+  "casualtiestogether_rule_desc_TeammateListDisabled": "开启后，所有玩家都无法打开队友列表、使用其快捷键或查看对应的槽位编号。"
 }

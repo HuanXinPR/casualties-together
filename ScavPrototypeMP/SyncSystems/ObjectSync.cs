@@ -204,7 +204,10 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
     }
 
     static int VisualUpdateSlowerWhenNotVisible = 15;
+    static readonly List<SyncInfoGameObjectTracker> _frameSamples = new List<SyncInfoGameObjectTracker>(128);
     int visualUpdateTimer = 0;
+    bool _frameSample;
+    bool _markPoseDirty;
     Transform _heldParent;
     bool _held;
     bool _wasLoose;
@@ -281,20 +284,30 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
             return;
         }
 
-        // 服务端每物理步写入水晶怪姿态，供实体网络 Tick 即时下发而非等待慢速区块扫描
+        ChunkStamp.Advance();
+
+        // these poses are overwritten every step. the packet ships the last one,
+        // so the write waits until Net.DoUpdate, after this frame's physics.
         if (IsCrystal()) {
             visualUpdateTimer = 0;
-            syncInfo.WriteObjectIntoPacket();
+            MarkFrameSample();
             return;
         }
 
-        // 穿戴与手持物品仅在字段实际发生变更时才执行完整打包，避免 50Hz 空跑反射/液体哈希与组件扫描
+        // the level tool is dragging this. a chunk stamp would leave the turn a step behind.
+        if (syncInfo.placeGhost.Value) {
+            visualUpdateTimer = 0;
+            MarkFrameSample();
+            return;
+        }
+
+        // 穿戴与手持物品仅在字段实际发生变更时才排入帧末打包，避免 50Hz 空跑反射/液体哈希与组件扫描
         if (HeldByBody()) {
             _wasLoose = false;
             visualUpdateTimer = 0;
             if (!syncInfo.InactiveChanged())
                 return;
-            syncInfo.WriteObjectIntoPacket();
+            MarkFrameSample();
             return;
         }
 
@@ -305,12 +318,11 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
         _wasLoose = loose;
         if (released || LooseAwake()) {
             visualUpdateTimer = 0;
-            syncInfo.WriteObjectIntoPacket();
             if (released) {
-                // 释放当帧显式标脏位置与旋转，防止原地垂直丢物时量化坐标未变导致客户端卡在 poseHold 悬空
-                syncInfo._position.MarkDirty();
-                syncInfo._rotation.MarkDirty();
+                // 释放当帧显式标记帧末强制标脏位置与旋转，防止原地垂直丢物时量化坐标未变导致客户端卡在 poseHold 悬空
+                _markPoseDirty = true;
             }
+            MarkFrameSample();
             return;
         }
 
@@ -328,6 +340,47 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
             return;
         visualUpdateTimer = 0;
         syncInfo.WriteObjectIntoPacket();
+    }
+
+    void MarkFrameSample() {
+        if (_frameSample) {
+            return;
+        }
+        _frameSample = true;
+        _frameSamples.Add(this);
+    }
+
+    // one write per marked object. catch-up steps only set the mark.
+    internal static void FlushFrameSamples() {
+        int count = _frameSamples.Count;
+        for (int i = 0; i < count; i++) {
+            SyncInfoGameObjectTracker tracker = _frameSamples[i];
+            if (tracker == null) {
+                continue;
+            }
+            tracker._frameSample = false;
+            bool markPoseDirty = tracker._markPoseDirty;
+            tracker._markPoseDirty = false;
+            SyncInfo info = tracker.syncInfo;
+            if (info == null || info.go == null) {
+                continue;
+            }
+            try {
+                info.WriteObjectIntoPacket();
+                if (markPoseDirty) {
+                    info._position.MarkDirty();
+                    info._rotation.MarkDirty();
+                }
+            } catch (Exception e) {
+                // one object used to throw out of this loop, leave itself in the list, and skip ServerEntityManager.Update.
+                log.error("FlushFrameSamples: " + e);
+            }
+        }
+        if (count == _frameSamples.Count) {
+            _frameSamples.Clear();
+        } else {
+            _frameSamples.RemoveRange(0, count);
+        }
     }
 
     void OnDestroy() {
@@ -400,6 +453,10 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
 
     public static Dictionary<GameObject, SyncInfo> SyncRegistry = new Dictionary<GameObject, SyncInfo>();
     public static Dictionary<knetid, SyncInfo> NetIdToSyncInfoDict = new Dictionary<knetid, SyncInfo>();
+
+    // CreateObject is inside Instantiate. Item.Start runs before the tracker is registered,
+    // and NewGO used to destroy that copy. depth covers a prefab that instantiates another.
+    internal static int ClientSpawnDepth;
 
 
 
@@ -486,10 +543,30 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
                 ReleaseSaveStateItem(si);
                 continue;
             }
+            // the client world clear used to destroy the entity too. the rejoin snapshot
+            // updates an existing id and still sends its calls, so a missing id logged "Entity is null".
+            if (!Net.IsServer) {
+                DropClientMesh(si);
+                continue;
+            }
             si.Destroy();
         }
         if (Net.IsServer)
             RetieAfterKeep();
+    }
+
+    // the mesh is going away with the layer. the entity stays so the next snapshot can still address it.
+    static void DropClientMesh(SyncInfo si) {
+        if (si == null)
+            return;
+        GameObject mesh = si.go;
+        if (si.tracker != null) {
+            si.tracker.syncInfo = null;
+            si.tracker = null;
+        }
+        si.go = null;
+        if (mesh != null)
+            SyncRegistry.Remove(mesh);
     }
 
     // true when some other item's container id is this entity and this generation. freeing it would hand the bag to the next spawn.
@@ -630,9 +707,41 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
 
     // disconnect save parks gear under SAVESTATE_. kill the SyncInfo so clients drop
     // their copy, but leave the host mesh for PlayerSavedState.Apply.
+    // a bag destroy also destroys the sync records nested under it. those still
+    // pointed at the real items, so the bag came back empty. unhook every mesh first.
     public static void DetachSyncKeepMesh(GameObject go) {
         if (!Net.IsServer || go == null) {
             return;
+        }
+        Item[] items = go.GetComponentsInChildren<Item>(true);
+        var doomed = new List<SyncInfo>(items != null ? items.Length + 1 : 1);
+        if (items != null) {
+            for (int i = 0; i < items.Length; i++) {
+                if (items[i] == null) {
+                    continue;
+                }
+                SyncInfo si = UnhookMesh(items[i].gameObject);
+                if (si != null) {
+                    doomed.Add(si);
+                }
+            }
+        }
+        SyncInfo root = UnhookMesh(go);
+        if (root != null) {
+            doomed.Add(root);
+        }
+        for (int i = 0; i < doomed.Count; i++) {
+            SyncInfo si = doomed[i];
+            if (si != null && !si.IsDestroyed) {
+                si.Destroy();
+            }
+        }
+    }
+
+    // drop the sync link and keep the GameObject. safe to call twice.
+    static SyncInfo UnhookMesh(GameObject go) {
+        if (go == null) {
+            return null;
         }
         SyncInfo si = null;
         if (SyncRegistry.TryGetValue(go, out SyncInfo listed) && listed != null && !listed.IsDestroyed) {
@@ -641,7 +750,7 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
             si = existing.syncInfo;
         }
         if (si == null) {
-            return;
+            return null;
         }
         if (go.TryGetComponent(out SyncInfoGameObjectTracker tracker)) {
             tracker.syncInfo = null;
@@ -649,9 +758,7 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
         SyncRegistry.Remove(go);
         si.tracker = null;
         si.go = null;
-        if (!si.IsDestroyed) {
-            si.Destroy();
-        }
+        return si;
     }
 
 
@@ -668,6 +775,8 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
         if (Net.IsServer) {
             //safeNewGO(obj); // its done by the system now
             Server_EnsureItemIsNetworkRegistered(obj);
+        } else if (ClientSpawnDepth > 0) {
+            // this Start belongs to the replica CreateObject is still building.
         } else {
             if (!NetObjectRegistry.SyncRegistry.TryGetValue(obj, out var isi)) {
                 SafeDestroyObject(obj);
@@ -860,6 +969,9 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
                             // far pass destroys the mesh. a trader near a client then comes back as a new id
                             // and the click never lands. they are few, so the id stays.
                             if (item.Key.TryGetComponent(out TraderScript _))
+                                continue;
+                            // placed with the layer, or spawned by the host after that. the mesh stays, so a later visit does not need another scene search.
+                            if (item.Key.TryGetComponent(out LayerPlaced _))
                                 continue;
                             // crystals far-drop; clients refill from host via position cache on re-enter.
 #if !RELEASE

@@ -470,6 +470,8 @@ static class PlayerCamera_UIOverrideTryPickupFromWorld_MultiplayerPatch {
 
                 }
 
+            } else if (InvButton_get_body_MultiplayerPatch.focused_body != null) {
+                // their inventory is open. a click on that body is a slot click, not a request to close it.
             } else {
 
                 // player just opened radial menu, but like ima try without it to be able to interact with players and radial menu closes automatically
@@ -748,7 +750,7 @@ static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
 
 
         // player just opened radial menu, but like ima try without it to be able to interact with players and radial menu closes automatically
-        if (!__state && __instance.radialOpen && !Util.IsInWoundView()) {
+        if (!__state && __instance.radialOpen && !Util.IsInWoundView() && InvButton_get_body_MultiplayerPatch.focused_body == null) {
 
             // OG: PlayerCamera.TryPickupFromWorld()
             Component collider2D = Physics2D.OverlapPoint(Camera.main.ScreenToWorldPoint(Input.mousePosition), LayerMask.GetMask("Body", "Limb"));
@@ -786,17 +788,20 @@ static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
             foreach (RaycastResult uiCast in uiCasts) {
 
                 if (uiCast.gameObject == __instance.liquidDrainObject) {
-                    //OG:  PlayerCamera.HandleWhileDragging  V5t4 + LiquidAffect check
-                    if ((bool)__instance.dragItem && !dragItem.IsInWater()) {
-
-                        if (ItemSync.TryGetSyncInfo(__instance.dragItem, out var si)) {
+                    // wasWater stays true after a pickup, because LiquidAffect stops once the body is no longer simulated.
+                    // stock pours whenever the cell under the canteen is dry, so the host report has to use that same test.
+                    bool dry = (bool)dragItem && __instance.body != null && WorldGeneration.world != null && FluidManager.main != null
+                        && !FluidManager.main.HasLiquid(WorldGeneration.world.WorldToBlockPos(dragItem.transform.position))
+                        && __instance.body.DoPickupCheck(dragItem, true);
+                    if (dry) {
+                        if (ItemSync.TryGetSyncInfo(dragItem, out var si)) {
                             si.SetIgnoreTimeForRoundTrip();
                         }
 
-                        WaterContainerItem component = __instance.dragItem.GetComponent<WaterContainerItem>();
+                        WaterContainerItem component = dragItem.GetComponent<WaterContainerItem>();
                         //component.Drain(component.CalculateDrain(0.2f * Time.deltaTime * component.Capacity)); done by the original
 
-                        currently_draining = component.CurrentTotal > 0;
+                        currently_draining = component != null && component.CurrentTotal > 0;
                     }
                     break;
                 }
@@ -843,10 +848,11 @@ static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
 
             var curtotal = si.liquidcontainer.CurrentTotal;
 
-            if (!lq.item.IsInWater() && newtotal >= 0f && curtotal > newtotal) {
-
+            // the pour button already waited until the client's bottle left the water.
+            // the host copy's wasWater flag is not synced and stays set, which used to drop the drain.
+            if (newtotal >= 0f && curtotal > newtotal) {
                 lq.Drain(lq.CalculateDrain(curtotal - newtotal));
-
+                si.WriteObjectIntoPacket();
             }
         }
 
@@ -854,6 +860,134 @@ static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
 
 
 
+}
+
+// a client scoop used to fill only that copy. the host wrote its empty stack back, so the drain had nothing to remove.
+[HarmonyPatch(typeof(WaterContainerItem), "Update")]
+static class WaterContainerItem_Update_BottleFill_MultiplayerPatch {
+    const float FillGap = 0.1f;
+    static readonly Dictionary<knetid, float> NextAsk = new Dictionary<knetid, float>();
+    static readonly Dictionary<int, float> NextFill = new Dictionary<int, float>();
+    static AccessTools.FieldRef<WaterContainerItem, SpriteRenderer> _fill;
+    static AccessTools.FieldRef<WaterContainerItem, SpriteRenderer> _main;
+
+    static WaterContainerItem_Update_BottleFill_MultiplayerPatch() {
+        Multiplayer.RegisterCustomServerReceiver("together.bottle-fill", OnFill);
+    }
+
+    static bool Prefix(WaterContainerItem __instance) {
+        if (!Net.IsRunning)
+            return true;
+        if (__instance == null)
+            return true;
+        SyncFill(__instance);
+        if (Net.IsClient)
+            ClientAsk(__instance);
+        else
+            HostFill(__instance);
+        return false;
+    }
+
+    static void SyncFill(WaterContainerItem box) {
+        if (!box.hasSprite)
+            return;
+        if (_fill == null) {
+            _fill = AccessTools.FieldRefAccess<WaterContainerItem, SpriteRenderer>("fillRenderer");
+            _main = AccessTools.FieldRefAccess<WaterContainerItem, SpriteRenderer>("_renderer");
+        }
+        SpriteRenderer fill = _fill(box);
+        SpriteRenderer main = _main(box);
+        if (fill == null || main == null)
+            return;
+        bool on = main.enabled;
+        if (fill.enabled != on)
+            fill.enabled = on;
+    }
+
+    static void HostFill(WaterContainerItem box) {
+        if (!box.AutoFill || box.SpaceLeft == 0f)
+            return;
+        if (WorldGeneration.world == null || FluidManager.main == null)
+            return;
+        int id = box.GetInstanceID();
+        float now = Time.unscaledTime;
+        if (NextFill.TryGetValue(id, out float next) && now < next)
+            return;
+        NextFill[id] = now + FillGap;
+        if (box.transform.parent != null && box.transform.parent.GetComponent<Container>() != null)
+            return;
+        Item item = box.GetComponent<Item>();
+        if (item == null || item.condition >= 1f)
+            return;
+        Vector2Int cell = WorldGeneration.world.WorldToBlockPos(box.transform.position);
+        byte liquid = FluidManager.main.GetLiquid(cell.x, cell.y);
+        if (liquid == 0 || !NamedWorldLiquid(liquid, out string liquidId))
+            return;
+        if (box.AddLiquid(liquidId, 200f) <= 0f)
+            return;
+        FluidManager.main.SetLiquid(cell.x, cell.y, 0);
+    }
+
+    static void ClientAsk(WaterContainerItem box) {
+        if (!box.AutoFill || box.SpaceLeft == 0f)
+            return;
+        Item item = box.GetComponent<Item>();
+        if (item == null || item.condition >= 1f)
+            return;
+        if (box.transform.parent != null && box.transform.parent.GetComponent<Container>() != null)
+            return;
+        if (WorldGeneration.world == null || FluidManager.main == null)
+            return;
+        if (!ItemSync.TryGetSyncInfo(item, out SyncInfo si) || si == null)
+            return;
+        Vector2Int cell = WorldGeneration.world.WorldToBlockPos(box.transform.position);
+        if (FluidManager.main.GetLiquid(cell.x, cell.y) == 0)
+            return;
+        float now = Time.unscaledTime;
+        if (NextAsk.TryGetValue(si.syncId, out float next) && now < next)
+            return;
+        NextAsk[si.syncId] = now + 0.25f;
+        LiteNetLib.Utils.NetDataWriter writer = Multiplayer.CreateNamedWriter("together.bottle-fill");
+        writer.Put(si.syncId);
+        writer.Put(cell.x);
+        writer.Put(cell.y);
+        Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
+    }
+
+    static void OnFill(ScavPlayer plr, LiteNetLib.Utils.NetDataReader reader) {
+        if (plr == null || plr.body == null || FluidManager.main == null || WorldGeneration.world == null)
+            return;
+        reader.Get(out knetid id);
+        reader.Get(out int x);
+        reader.Get(out int y);
+        if (!ItemSync.TryGetItemSyncInfo(id, out SyncInfo si) || si == null || !si.IsLiquidContainer() || si.item == null)
+            return;
+        if (!ItemSync.CheckIfBodyReachThisItem(si, plr.body))
+            return;
+        WaterContainerItem bottle = si.liquidcontainer;
+        if (bottle == null || !bottle.AutoFill || bottle.SpaceLeft <= 0f || si.item.condition >= 1f)
+            return;
+        if (si.item.transform.parent != null && si.item.transform.parent.GetComponent<Container>() != null)
+            return;
+        Vector2 cell = WorldGeneration.world.BlockToWorldPos(new Vector2Int(x, y));
+        if (Vector2.Distance(plr.body.transform.position, cell) > 4f && Vector2.Distance(si.item.transform.position, cell) > 4f)
+            return;
+        byte liquid = FluidManager.main.GetLiquid(x, y);
+        if (liquid == 0 || !NamedWorldLiquid(liquid, out string liquidId))
+            return;
+        if (bottle.AddLiquid(liquidId, 200f) <= 0f)
+            return;
+        FluidManager.main.SetLiquid(x, y, 0);
+        si.WriteObjectIntoPacket();
+    }
+
+    // world fluid 6 is present in the map and its value is "". that is not a liquid.
+    static bool NamedWorldLiquid(byte liquid, out string liquidId) {
+        liquidId = null;
+        return FluidManager.WorldFluidToLiquidID != null
+            && FluidManager.WorldFluidToLiquidID.TryGetValue((int)liquid, out liquidId)
+            && !string.IsNullOrEmpty(liquidId);
+    }
 }
 
 

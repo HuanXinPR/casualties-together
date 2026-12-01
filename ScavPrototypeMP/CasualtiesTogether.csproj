@@ -259,6 +259,22 @@
 		</Reference>
 	</ItemGroup>
 
+	<!-- 默认直接复用仓库预编译的 Native\TogetherSteamIo.dll；仅当显式传入 -p:RebuildNativeSteamIo=true 且存在 VS2022 vcvars64.bat 时重编 -->
+	<Target Name="BuildSteamIo" BeforeTargets="BeforeBuild" Condition="'$(RebuildNativeSteamIo)' == 'true'">
+		<PropertyGroup>
+			<_VcVars64 Condition="Exists('C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
+			<_VcVars64 Condition="'$(_VcVars64)' == '' and Exists('C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
+			<_VcVars64 Condition="'$(_VcVars64)' == '' and Exists('C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
+			<_VcVars64 Condition="'$(_VcVars64)' == '' and Exists('C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
+		</PropertyGroup>
+		<Warning Condition="'$(_VcVars64)' == ''" Text="RebuildNativeSteamIo=true was requested, but VS2022 vcvars64.bat was not found; skipping native rebuild." />
+		<Exec Condition="'$(_VcVars64)' != ''" WorkingDirectory="$(MSBuildProjectDirectory)\Native" Command="cmd /c &quot;call &quot;$(_VcVars64)&quot; &amp;&amp; cl /nologo /O2 /LD /W3 /Fo&quot;$(MSBuildProjectDirectory)\Native\TogetherSteamIo.obj&quot; TogetherSteamIo.c /link /OUT:&quot;$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll&quot;&quot;" />
+	</Target>
+
+	<ItemGroup>
+		<None Include="Native\TogetherSteamIo.dll" Link="TogetherSteamIo.dll" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+
 	<Target Name="GenerateBuildInfo" BeforeTargets="CoreCompile">
 		<WriteLinesToFile File="$(IntermediateOutputPath)BuildInfo.cs" Lines="namespace Together%3B public static class BuildInfo { public const string MOD_VERSION = &quot;$(FullModVersion)&quot;%3B }" Overwrite="true" />
 		<ItemGroup>
@@ -275,6 +291,7 @@
 		</ItemGroup>
 		<Copy SourceFiles="@(BuildOutputFiles)" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(LibraryFiles)" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" />
+		<Copy SourceFiles="$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll')" />
 	</Target>
 
 </Project>

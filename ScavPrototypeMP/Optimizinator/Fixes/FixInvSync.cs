@@ -336,12 +336,21 @@ internal static class FixInvSync
                 int key = pair.Key;
                 Wait wait = pair.Value;
                 SyncInfo info = wait.Info;
-                if (info == null)
+                if (info == null || info.IsDestroyed)
                 {
+                    if (info != null)
+                        LeaveGear.MarkDeadSpawn(info);
                     Done.Add(key);
                     continue;
                 }
-                if (info.go == null)
+                // loose byte has nowhere to sit. CreateObject here rebuilt a dead bag every frame.
+                if (info.go == null && LooseByte(info))
+                {
+                    LeaveGear.MarkLooseSkip(info);
+                    Done.Add(key);
+                    continue;
+                }
+                if (info.go == null && !LeaveGear.OwnerMissing(info))
                 {
                     try
                     {
@@ -492,6 +501,58 @@ internal static class FixInvSync
         for (int i = 0; i < VersionChanged.Count; i++)
             RepublishForNet(VersionChanged[i]);
         VersionChanged.Clear();
+        RewriteMismatches();
+    }
+
+    // a stored slot or wear byte that is not the live parent keeps clients fighting over that slot.
+    // write the parent the item actually has. the item sitting in the slot is already equal and is left alone.
+    static void RewriteMismatches()
+    {
+        if (!Net.IsServer || !Ready() || NetObjectRegistry.SyncRegistry == null)
+            return;
+        Batch.Clear();
+        foreach (SyncInfo info in NetObjectRegistry.SyncRegistry.Values)
+        {
+            if (info != null)
+                Batch.Add(info);
+        }
+        int wrote = 0;
+        for (int i = 0; i < Batch.Count; i++)
+        {
+            SyncInfo info = Batch[i];
+            Item item;
+            try
+            {
+                item = info.item;
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+            if (item == null || FixContainerInfo.ParentLinkMissing(item))
+                continue;
+            if (!ReadLive(item, out byte data, out ushort net, out byte ver))
+                continue;
+            try
+            {
+                if (info.container_data1.Value == data
+                    && info.container_netId.Value.id == net
+                    && info.container_ver.Value == ver)
+                    continue;
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+            if (Publish(info) > 0)
+                wrote++;
+        }
+        Batch.Clear();
+        if (wrote > 0)
+        {
+            Republish += wrote;
+            Hits += wrote;
+        }
     }
 
     // once we're in game, pick up anything the baseline says is on a body or in a bag.
@@ -514,9 +575,9 @@ internal static class FixInvSync
         for (int i = 0; i < Batch.Count; i++)
         {
             SyncInfo info = Batch[i];
-            if (info.container_data1.Value == 0)
+            if (info.IsDestroyed || info.container_data1.Value == 0)
                 continue;
-            if (info.go == null)
+            if (info.go == null && !LeaveGear.OwnerMissing(info))
             {
                 try
                 {
@@ -535,6 +596,18 @@ internal static class FixInvSync
         Batch.Clear();
         if (added == 0 && Pending.Count == 0)
             _sweepQuiet = true;
+    }
+
+    static bool LooseByte(SyncInfo info)
+    {
+        try
+        {
+            return info != null && info.container_data1.Value == 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     // prefix on UpdateItemContainer. false skips it.
@@ -816,9 +889,9 @@ internal static class FixInvSync
             return false;
         if (data >= 100)
         {
-            if (!NetBody.TryGetNetBodyFromId(new knetid(net), out NetBody body) || body == null || body.syncBody == null)
-                return false;
-            return body.syncBody.Version != ver;
+            // a live body with a stale stamp is still that body. blocking here froze the hotbar.
+            // a missing body is TargetMissing, not a version problem.
+            return false;
         }
         if (!NetObjectRegistry.TryGetSyncInfo(new knetid(net), out SyncInfo bag) || bag == null)
         {
@@ -828,6 +901,9 @@ internal static class FixInvSync
         }
         try
         {
+            // a live bag with a stale stamp is still that bag. blocking here hid its contents from the rejoiner.
+            if (!bag.IsDestroyed && bag.container != null)
+                return false;
             return bag.Version != ver;
         }
         catch (Exception)

@@ -302,7 +302,7 @@
   "casualtiestogether_rule_desc_SavePlayerState": "儲存玩家狀態。玩家離線時儲存健康狀態。",
   "casualtiestogether_rule_desc_SavePlayerInventory": "儲存玩家物品欄。讓離線的玩家保留自己的物品。若停用，玩家離線時會丟掉所有物品。",
   "casualtiestogether_rule_desc_SavePlayerPosition": "儲存玩家位置。離線的玩家重新加入時會重生在離線時的位置。",
-  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "進入 Debug 地圖時使用正常的多人存檔系統（讀取並寫入 mp_save）。關閉時，Debug 地圖既不讀取也不寫入存檔。",
+  "casualtiestogether_rule_desc_DebugWorldSaveSystem": "開啟後會啟用自動存檔，包括玩家在不同工作階段之間的物品欄。不建議用於自訂伺服器或地圖，建議改用「map debug save/load」指令。",
   "casualtiestogether_rule_desc_Permadeath": "永久死亡。停用地層轉換時或招募商人等重生方式。作弊指令不受影響。",
   "casualtiestogether_rule_desc_ReviveOnNextLevel": "在下一關重生。經過地層轉換後重生所有死去的玩家。",
   "casualtiestogether_rule_desc_ReviveFromTrader": "透過商人重生。允許「招募」商人，重生隨機一個玩家。",
@@ -704,5 +704,17 @@
   "casualtiestogether_rule_name_UnchippedProximityChat": "無晶片時僅接收鄰近聊天",
   "casualtiestogether_rule_name_VoicechatEnabled": "啟用語音聊天",
   "casualtiestogether_rule_name_VoicechatQuality": "語音取樣率檔位",
-  "casualtiestogether_rule_name_sv_cheats": "允許作弊指令"
+  "casualtiestogether_rule_name_sv_cheats": "允許作弊指令",
+  "casualtiestogether_chip_chipped": "已植入晶片",
+  "casualtiestogether_chip_unchipped": "未植入晶片",
+  "casualtiestogether_gameset_casualtiestogether_throwfriend": "多人遊戲投擲",
+  "casualtiestogether_setting_general_suppress_achievements": "停用成就解鎖",
+  "casualtiestogether_rule_name_ThrowFriends": "投擲同伴",
+  "casualtiestogether_rule_desc_ThrowFriends": "揹起同伴時可按投擲鍵將其扔出去（Yeet）。",
+  "casualtiestogether_rule_name_RagdollImpact": "布娃娃碰撞",
+  "casualtiestogether_rule_desc_RagdollImpact": "當玩家進入布娃娃狀態且移動速度快於行走速度時，其肢體會像墜落的箱子一樣砸到其他玩家。Milky 撞擊力較輕，Dune 撞擊力較重。按住抓起鍵可免於遭受撞擊，確保接人時保持安全。被抓起的玩家在放下之前不會撞到其他人。",
+  "casualtiestogether_rule_name_LobbyTimeoutSeconds": "大廳連線逾時",
+  "casualtiestogether_rule_desc_LobbyTimeoutSeconds": "Steam 等待初次連線與握手完成的最長逾時時間（5–120 秒）。若玩家進房時常在握手完成前逾時斷線，可適度調高此值。",
+  "casualtiestogether_rule_name_TeammateListDisabled": "停用隊友清單",
+  "casualtiestogether_rule_desc_TeammateListDisabled": "開啟後，所有玩家都無法開啟隊友清單、使用其快捷鍵或檢視對應的欄位編號。"
 }

@@ -63,6 +63,10 @@ public static class FullgameWorldCompat {
         return y >= (float)(0L - (long)half) + 3.1f + slack;
     }
 
+    public static bool HasChipMarker;
+    public static Vector2 ChipMarker;
+    internal static bool _applyingChip;
+
     public static void WriteWorldExtras(NetDataWriter writer) {
         writer.Put(Physics2D.gravity.y);
         writer.Put(WorldGeneration.world != null && WorldGeneration.world.isMercRun);
@@ -70,6 +74,10 @@ public static class FullgameWorldCompat {
         writer.Put(WorldGeneration.world != null ? WorldGeneration.world.endlessLoops : 0);
         writer.Put((byte)SeasonalManager.GetSeasonalEvent());
         writer.Put(WorldGeneration.world == null || WorldGeneration.world.allowEarthquakes);
+        bool hasChip = PlayerCamera.main != null && PlayerCamera.main.chipHeight.HasValue;
+        writer.Put(hasChip);
+        if (hasChip)
+            writer.Put(PlayerCamera.main.chipHeight.Value);
     }
 
     public static void ReadWorldExtras(NetDataReader reader) {
@@ -104,6 +112,31 @@ public static class FullgameWorldCompat {
             WorldGeneration.world.allowEarthquakes = allowQuakes;
         }
         WorldMP.earthquake_enabled = allowQuakes;
+
+        if (reader.EndOfData)
+            return;
+        reader.Get(out bool hasChip);
+        if (hasChip) {
+            if (reader.EndOfData)
+                return;
+            reader.Get(out Vector2 chip);
+            HasChipMarker = true;
+            ChipMarker = chip;
+        } else {
+            HasChipMarker = false;
+        }
+        ApplyChipMarker();
+    }
+
+    public static void ApplyChipMarker() {
+        if (PlayerCamera.main == null)
+            return;
+        _applyingChip = true;
+        try {
+            PlayerCamera.main.SetChipIndicatorPos(HasChipMarker ? ChipMarker : (Vector2?)null);
+        } finally {
+            _applyingChip = false;
+        }
     }
 
     public static void ApplyModifierGravity(float gravityY) {
@@ -449,6 +482,10 @@ static class FanTrap_OnWillRenderObject_HostSim_MultiplayerPatch {
 
     static void Postfix(FanTrap __instance) {
         if (Net.IsRunning && Net.IsServer && __instance != null) {
+            // stock already set dislodged. keep the sim-range body, or the next
+            // stock update pins it static and the fan never leaves the hole.
+            if (TrapSupport.FanIsLoose(__instance.GetComponent<BuildingEntity>()))
+                TrapSupport.DislodgeFan(__instance);
             FanTrapSync.Push(__instance);
         }
     }
@@ -808,8 +845,9 @@ static class LaserDroneScript_OnCollisionEnter2D_LocalOnly_MultiplayerPatch {
 }
 
 // piston: host owns flip timing; clients follow specialdata1 `up` 1:1 (piggyback-safe).
+// 声明为 public 以避免 Transpiler 注入到 Assembly-CSharp 的跨程序集 DMD 调用触发 MethodAccessException
 [HarmonyPatch(typeof(PistonScript), "Update")]
-static class PistonScript_Update_HostAuth_MultiplayerPatch {
+public static class PistonScript_Update_HostAuth_MultiplayerPatch {
     static bool Prefix(PistonScript __instance) {
         if (!Net.IsRunning) {
             return true;
@@ -819,6 +857,31 @@ static class PistonScript_Update_HostAuth_MultiplayerPatch {
             return false;
         }
         return true;
+    }
+
+    // stock only flips while the camera body is awake. on the host that is the host, so a KO froze every piston.
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        MethodInfo conscious = AccessTools.PropertyGetter(typeof(Body), "conscious");
+        MethodInfo anyone = AccessTools.Method(typeof(PistonScript_Update_HostAuth_MultiplayerPatch), nameof(AnyoneAwake));
+        foreach (CodeInstruction code in instructions) {
+            if (code.Calls(conscious))
+                yield return new CodeInstruction(OpCodes.Call, anyone);
+            else
+                yield return code;
+        }
+    }
+
+    public static bool AnyoneAwake(Body cameraBody) {
+        if (!Net.IsRunning)
+            return cameraBody != null && cameraBody.conscious;
+        if (cameraBody != null && cameraBody.alive && cameraBody.conscious)
+            return true;
+        foreach (ScavPlayer player in ScavPlayer.AllPlayers) {
+            Body body = player != null ? player.body : null;
+            if (body != null && body.alive && body.conscious)
+                return true;
+        }
+        return false;
     }
 }
 
@@ -849,8 +912,7 @@ internal static class CeilingTurretHostSim {
 
     static readonly Dictionary<int, SentAim> Sent = new Dictionary<int, SentAim>();
     static int _sentPruneAt = StaleIds.FirstThreshold;
-    static CeilingTurret[] _cached;
-    static int _cachedFrame = -1;
+    static readonly List<CeilingTurret> _guns = new List<CeilingTurret>();
     static readonly Dictionary<int, MoveSample> _moveSample = new Dictionary<int, MoveSample>();
     static int _movePruneAt = StaleIds.FirstThreshold;
 
@@ -947,8 +1009,11 @@ internal static class CeilingTurretHostSim {
         }
         int id = ct.GetInstanceID();
         bool known = Sent.TryGetValue(id, out SentAim prev);
-        bool lostSight = known && prev.Seeing && !seeing;
-        bool aimDue = fired || lostSight || (seeing && (!known || Mathf.Abs(Mathf.DeltaAngle(prev.Angle, angle)) > 3f || Time.time >= prev.Next));
+        bool lost = known && prev.Seeing && !seeing;
+        bool moved = !known || Mathf.Abs(Mathf.DeltaAngle(prev.Angle, angle)) > 2f;
+        // stock aims inside OnWillRenderObject, which multiplayer skips. clients only move when a packet arrives,
+        // including while the barrel is still slewing and nobody is in the beam yet.
+        bool aimDue = fired || lost || (moved && (!known || Time.time >= prev.Next));
         if (!aimDue) {
             return;
         }
@@ -1063,16 +1128,28 @@ internal static class CeilingTurretHostSim {
         }
     }
 
-    static CeilingTurret FindNear(Vector2 pos) {
-        if (_cached == null || Time.frameCount - _cachedFrame > 45) {
-            _cached = UnityEngine.Object.FindObjectsByType<CeilingTurret>(FindObjectsSortMode.None);
-            _cachedFrame = Time.frameCount;
+    internal static void Note(CeilingTurret gun) {
+        for (int i = _guns.Count - 1; i >= 0; i--) {
+            if (_guns[i] == null) {
+                _guns.RemoveAt(i);
+            }
         }
+        if (gun != null && !_guns.Contains(gun)) {
+            _guns.Add(gun);
+        }
+    }
+
+    internal static void Forget(CeilingTurret gun) {
+        _guns.Remove(gun);
+    }
+
+    static CeilingTurret FindNear(Vector2 pos) {
         CeilingTurret best = null;
         float bestSqr = 64f;
-        for (int i = 0; i < _cached.Length; i++) {
-            CeilingTurret ct = _cached[i];
+        for (int i = _guns.Count - 1; i >= 0; i--) {
+            CeilingTurret ct = _guns[i];
             if (ct == null) {
+                _guns.RemoveAt(i);
                 continue;
             }
             float sqr = ((Vector2)ct.transform.position - pos).sqrMagnitude;
@@ -1124,7 +1201,16 @@ internal static class CeilingTurretHostSim {
                 continue;
             }
             Body body = plr.body;
-            if (body.transform.position.y >= ct.transform.position.y || (!ct.alwaysSee && !MovingFast(body))) {
+            if (body.transform.position.y >= ct.transform.position.y) {
+                continue;
+            }
+            // stock ignores a body that is not moving, unless this turret is the always-on kind.
+            // rb.velocity stays high after a position correction, so a stopped player still reads as a sprint.
+            if (!ct.alwaysSee && !MovingFast(body)) {
+                continue;
+            }
+            // stock only thinks while the gun is on screen. OnWillRenderObject never runs for a turret the camera cannot see.
+            if (!OnScreen(ct, body)) {
                 continue;
             }
             bool clear = true;
@@ -1149,6 +1235,31 @@ internal static class CeilingTurretHostSim {
         return best;
     }
 
+    // default camera is 37.5 units tall. a gun past that never rendered in singleplayer, so it never fired.
+    const float ScreenHalfHeight = 37.5f;
+
+    static bool OnScreen(CeilingTurret ct, Body body) {
+        Camera cam = Camera.main;
+        float halfH = ScreenHalfHeight;
+        float aspect = 16f / 9f;
+        if (cam != null) {
+            if (cam.orthographicSize > 1f && cam.orthographicSize < 80f) {
+                halfH = cam.orthographicSize;
+            }
+            if (cam.aspect > 0.5f) {
+                aspect = cam.aspect;
+            }
+        }
+        // the renderer is visible a little before the pivot enters the frustum.
+        halfH += 6f;
+        float halfW = halfH * aspect;
+        Vector2 delta = (Vector2)ct.transform.position - (Vector2)body.transform.position;
+        return Mathf.Abs(delta.x) <= halfW && Mathf.Abs(delta.y) <= halfH;
+    }
+
+    // stock uses rigidbody speed over 15. a remote copy keeps that speed after the player stops,
+    // and the host usually has no movement keys for them, so a grounded run was never fast enough.
+    // distance over a short window is the same 15, and it stays true for a real run.
     static bool MovingFast(Body body) {
         if (body == null) {
             return false;
@@ -1157,21 +1268,28 @@ internal static class CeilingTurretHostSim {
         StaleIds.Prune<Body, MoveSample>(_moveSample, ref _movePruneAt);
         Vector2 pos = body.transform.position;
         float now = Time.time;
-        if (body.grounded && body.moveDir.sqrMagnitude < 0.04f) {
+        if (!_moveSample.TryGetValue(id, out MoveSample sample)) {
             _moveSample[id] = new MoveSample { Pos = pos, Time = now, Fast = false };
             return false;
         }
-        if (!_moveSample.TryGetValue(id, out MoveSample prev)) {
-            _moveSample[id] = new MoveSample { Pos = pos, Time = now, Fast = false };
-            return false;
+        float age = now - sample.Time;
+        if (age < 0.25f) {
+            return sample.Fast;
         }
-        float dt = now - prev.Time;
-        if (dt < 0.25f) {
-            return prev.Fast;
-        }
-        bool fast = (pos - prev.Pos).magnitude > 15f * dt;
+        bool fast = (pos - sample.Pos).magnitude > 15f * age;
         _moveSample[id] = new MoveSample { Pos = pos, Time = now, Fast = fast };
         return fast;
+    }
+}
+
+// CeilingTurret 未声明 OnEnable/OnDestroy，改挂真实存在的 Awake 避免 Harmony 缺目标导致非 ASCII 路径加载熔断
+[HarmonyPatch(typeof(CeilingTurret), "Awake")]
+static class CeilingTurret_Awake_Note {
+    static void Postfix(CeilingTurret __instance) {
+        if (!Net.IsRunning) {
+            return;
+        }
+        CeilingTurretHostSim.Note(__instance);
     }
 }
 
@@ -1253,6 +1371,26 @@ static class MovementCourse_Start_MultiplayerPatch {
         }
         __result = EmptyCoroutine();
         return false;
+    }
+}
+
+// each client worldgen rolls its own chip spot. the scanner reads that local point.
+[HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.SetChipIndicatorPos))]
+static class PlayerCamera_SetChipIndicatorPos_MultiplayerPatch {
+    static bool Prefix(Vector2? ps) {
+        if (!Net.IsRunning || FullgameWorldCompat._applyingChip)
+            return true;
+        if (Net.IsClient)
+            return false;
+        return true;
+    }
+
+    static void Postfix(Vector2? ps) {
+        if (!Net.IsRunning || !Net.IsServer || FullgameWorldCompat._applyingChip)
+            return;
+        FullgameWorldCompat.HasChipMarker = ps.HasValue;
+        if (ps.HasValue)
+            FullgameWorldCompat.ChipMarker = ps.Value;
     }
 }
 

@@ -133,7 +133,7 @@ internal static class CombatItemUseSync {
         }
 
         bool allowed = (giver == targetNb || !MedicalSync.IsRefusingHelp(targetNb.body))
-            && KM.DistanceCheck(giver, targetNb.body, SharedMain.max_player_interaction_distance * 1.6f)
+            && (giver == targetNb || Util.CanHandOff(giver.body, targetNb.body, out _))
             && (si.item.Stats.usable || si.item.Stats.wearable)
             && ItemSync.CheckIfBodyReachThisItem(si, giver.body)
             && !CombatStuff.ItemIsUsedForAttacking(si.item)
@@ -187,7 +187,9 @@ internal static class CombatItemUseSync {
                                 giverPlr.Server_DoAlertSingle($"<bodyc:{targetNb.netId}> <key:giveitem_noitem>.");
                                 return;
                             }
-                            if (ItemSync.ConfirmItemOffer(giver, targetNb, si.item)) {
+                            if (!Util.CanHandOff(giver.body, targetNb.body, out string later)) {
+                                giverPlr.Server_DoAlertSingle(Lang.MarkMsgAsLocaleKey(later));
+                            } else if (ItemSync.ConfirmItemOffer(giver, targetNb, si.item)) {
                                 ExecuteUseItem();
                                 giverPlr.Server_DoAlertSingle($"<bodyc:{targetNb.netId}> <key:accepted>.");
                             }
@@ -251,6 +253,8 @@ public static class Body_UseItemInHand_MultiplayerPatch {
     }
 
     private static PendingUse _pending;
+    // UseItem runs inside UseItemInHand. the hand path already sends the click.
+    internal static bool WillAnnounce => _pending.on;
 
     internal static bool StaleState(ushort id, byte incoming) => CombatItemUseSync.StaleState(id, incoming);
     internal static void HoldState(ushort id, byte state) => CombatItemUseSync.HoldState(id, state);
@@ -343,6 +347,19 @@ public static class Body_UseItem_MultiplayerPatch {
             return true;
         }
         if (item != null && item.Stats != null && item.Stats.usable && ItemSync.TooSpentToUse(item)) {
+            return false;
+        }
+
+        // the client use splits the stack into local bottles the host never sees, then the empty
+        // snapshot arrives and the real split never happens. the host runs this click.
+        // a hand click is already queued by UseItemInHand. an inventory click is only this method.
+        if (Net.IsClient && !Net.IsServer && item != null && item.id == "liquidcentrifuge") {
+            if (!Body_UseItemInHand_MultiplayerPatch.WillAnnounce
+                && __instance.TryGetNetBody(out var spinBody) && spinBody.IsLocal
+                && ItemSync.TryGetSyncInfo(item, out var spinSi)) {
+                __state = spinSi;
+                spinBody.RollUseRandom();
+            }
             return false;
         }
 
@@ -609,7 +626,7 @@ public static class Body_Attack_MultiplayerPatch {
 
             var total_resilience_exp = Mathf.Abs(totaldamage / 50f);
 
-            target.body.skills.AddExp(1, total_resilience_exp); // add resilience exp to the poor bastard 
+            SkillSync.HostGrant(target.body, 1, total_resilience_exp); // resilience for the hit, on the host copy 
 
 #if !RELEASE
             Plugin.log.LogWarning($"DoFriendlyFireMeleeDamage: add resilience exp to the poor bastard: {total_resilience_exp} total damage: {totaldamage} ");
@@ -637,10 +654,21 @@ public static class Body_Attack_MultiplayerPatch {
 
         var building_dmg = (be.animal ? atk.damage : atk.structuralDamage) * armstrength * ((atk.metalMoreDamage && be.metallic) ? 10f : 1f);
 
-        be.SetHealth(be.GetHealth() - building_dmg);
+        // a pure client used to subtract here and then ignore the host packet. the bar is the host's number.
+        if (!(Net.IsRunning && Net.IsClient))
+            be.SetHealth(be.GetHealth() - building_dmg);
 
         if (do_sound) {
             Sound.Play(be.hitSound, be.transform.position);
+        }
+
+        // the swing swallows the vanilla hit, which is where an unarmed punch ragdolls on a saw.
+        if (atk != null && atk.unarmed && attacker != null) {
+            if (be.TryGetComponent(out SawbladeScript _)) {
+                attacker.Ragdoll();
+            } else if (be.TryGetComponent(out CoilScript coil) && attacker.limbs != null && attacker.limbs.Length > 0) {
+                coil.Shock(attacker.limbs[0]);
+            }
         }
 
         if (be.animal) {
@@ -780,11 +808,7 @@ public static class Body_Attack_MultiplayerPatch {
             var islocal = Util.IsBodyLocal(LastAttacker);
             var isphysactive = ScavMPBuildingSynchronizer.BuildingHasActivePhysics(b);
 
-            if (islocal) {
-                if (b.TryGetSyncInfo(out var si)) {
-                    si.SetIgnoreTimeForRoundTrip();
-                }
-            }
+            // do not hold the host health packet. the swing still reports the net id.
 
             // the client reported nothing for this swing, so nobody else applies the damage: let the vanilla code do it on the host copy.
             if (StaticHitValidation) {
@@ -832,9 +856,11 @@ public static class Body_Attack_MultiplayerPatch {
         if (!Net.IsRunning) return false;
 
         if (!StaticHitValidation && BodyAttack_CheckIfItWasABody(hit)) {
+            SkillSync.NoteSwallowedSwing();
             return true;
         }
         if (BodyAttack_CheckIfItWasABuilding(hit)) {
+            SkillSync.NoteSwallowedSwing();
             return true;
         }
 
@@ -846,6 +872,7 @@ public static class Body_Attack_MultiplayerPatch {
             _LastHitWasBlock = true;
             if (Net.IsServer && Util.IsBodyLocal(LastAttacker)) {
                 breakTheAttackLoop = true;
+                SkillSync.NoteSwallowedSwing();
                 return true;
             }
         }
@@ -1086,6 +1113,10 @@ public static class Body_Attack_MultiplayerPatch {
         }
 
         var attackerIsLocal = Util.IsBodyLocal(__instance);
+        // vanilla pays strength only after the hit loop sets its flag. a swallowed swing never gets there.
+        if (SkillSync.TakeSwallowedSwing() && attackerIsLocal && hostRerunAttacker == null && __state.candoattack && atk != null && atk.physicalSwing && atk.damage > 0f && __instance.skills != null) {
+            __instance.skills.AddExp(0, atk.damage / 300f);
+        }
 
         if (!attackerIsLocal) {
             PlayerCamera.main.lastAttackCool = __state.PlayerCamera_main_lastAttackCool;// only possible thing to change that i dont really want for remote peers, reset it if its not local body
@@ -1123,10 +1154,6 @@ public static class Body_Attack_MultiplayerPatch {
 
                         float totaldmg = DamageBuilding(__instance, __state.atk, _LastHitBuilding, __state.atkpwr, true, _LastHitPos);
                         WorldGeneration.CreateDamageNumber((Vector2)_LastHitBuilding.transform.position + Vector2.up * 2, (int)totaldmg);
-
-                        if (Net.IsClient && NetObjectRegistry.TryGetSyncInfo(_LastHitBuilding, out var b_si)) {
-                            b_si.SetIgnoreTimeForRoundTrip();
-                        }
                     }
 
                 }
@@ -1141,8 +1168,6 @@ public static class Body_Attack_MultiplayerPatch {
                         } else if (_LastHitBuilding != null) {
                             if (NetObjectRegistry.TryGetSyncInfoOrRegister(_LastHitBuilding, out var victim_si)) {
                                 victim_netid = new AnyObjectNetId(victim_si);
-                                victim_si.relaxed_combat_sync = true;
-                                victim_si.SetIgnoreTimeForRoundTrip();
                             }
                         } else if (_LastHitWasBlock) {
                             victim_netid = AnyObjectNetId.ForBlockHit();
@@ -1382,17 +1407,20 @@ public static class Body_Attack_MultiplayerPatch {
 
             plr.body.limbs[1].transform.position = limb1pos;
             plr.body.targetLookPos = targetlookpos;
-            try {
-                Body_Attack_MultiplayerPatch.hostRerunAttacker = plr.body;
-                Body_Attack_MultiplayerPatch.ForceHitResult = didhitconfirmed;
-                if (tool_si == null) {
-                    plr.body.Attack(CombatStuff.default_unarmed_attackinfo, plr.body.handSlot);
-                } else {
-                    ItemSync.BetterUseItem(pb.body, tool_si.item);
+            // this swing already ran on the host. running it again forces a second hit, so the tool wears twice.
+            if (!pb.IsLocal) {
+                try {
+                    Body_Attack_MultiplayerPatch.hostRerunAttacker = plr.body;
+                    Body_Attack_MultiplayerPatch.ForceHitResult = didhitconfirmed;
+                    if (tool_si == null) {
+                        plr.body.Attack(CombatStuff.default_unarmed_attackinfo, plr.body.handSlot);
+                    } else {
+                        ItemSync.BetterUseItem(pb.body, tool_si.item);
+                    }
+                } finally {
+                    Body_Attack_MultiplayerPatch.hostRerunAttacker = null;
+                    Body_Attack_MultiplayerPatch.ForceHitResult = false;
                 }
-            } finally {
-                Body_Attack_MultiplayerPatch.hostRerunAttacker = null;
-                Body_Attack_MultiplayerPatch.ForceHitResult = false;
             }
 
             if (!LastAttackResult && // if the flag wasnt true
@@ -1798,12 +1826,13 @@ public class TrackerGunScript : BaseComponentTracker<GunScript> {
 }
 
 
-internal static class GunCombatBodyGate {
+// 供跨程序集 Transpiler 生成的 DMD 直接调用，必须保持 public
+public static class GunCombatBodyGate {
     /// <summary>
     /// 供 <see cref="GunScript.Fire"/> 与 <see cref="GunScript.UnloadMag"/> 的 Transpiler 调用：
     /// 单机模式下直接返回原版 <c>gun.body</c> 以避免挂载 <see cref="TrackerGunScript"/> 清零 <c>shotsPerFire</c>；联机模式下走追踪器覆写躯体。
     /// </summary>
-    internal static Body ResolveGunBody(GunScript gun) {
+    public static Body ResolveGunBody(GunScript gun) {
         if (!Net.IsRunning) {
             return gun.body;
         }
@@ -2529,13 +2558,6 @@ public static class TurretScript_Shoot_MultiplayerPatch {
 
             var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageBuilding(building.building, gst);
 
-            if (Net.IsServer) {
-                //netObjectRegistry.Server_QueueSync(building);
-            } else {
-                if (attackerIsLocal)
-                    building.SetIgnoreTimeForRoundTrip();
-            }
-
 
             {
                 // do the visuals
@@ -2557,7 +2579,9 @@ public static class TurretScript_Shoot_MultiplayerPatch {
 
         var damage = (b.animal ? (gst.og.animalDamage * num) : (gst.og.structureDamage * num));
 
-        b.SetHealth(b.GetHealth() - damage);
+        // host applies the shot from the reported id. the client keeps the sound and waits for that health.
+        if (!(Net.IsRunning && Net.IsClient))
+            b.SetHealth(b.GetHealth() - damage);
         if (b.animal) {
             b.gameObject.SendMessage("AnimalHit", damage);
         }

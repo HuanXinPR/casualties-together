@@ -46,6 +46,7 @@ internal static class BagPlace
 	private static readonly List<Pending> Waiting = new List<Pending>(16);
 	private static readonly List<Delay> Announcing = new List<Delay>(8);
 	private static readonly List<SyncInfo> SweepList = new List<SyncInfo>(256);
+	private static readonly List<SyncInfo> Watched = new List<SyncInfo>(64);
 	private static int _sweepAt;
 	private static bool _sweeping;
 	private static float _sweepNext;
@@ -345,15 +346,16 @@ internal static class BagPlace
 			if (Time.realtimeSinceStartup < _sweepNext)
 				return;
 			SweepList.Clear();
-			// 直接遍历泛型注册表 Values，消除非泛型 IDictionary 枚举装箱与反射查字段开销
-			Dictionary<GameObject, SyncInfo> map = NetObjectRegistry.SyncRegistry;
-			if (map != null)
+			for (int i = Watched.Count - 1; i >= 0; i--)
 			{
-				foreach (SyncInfo si in map.Values)
+				SyncInfo si = Watched[i];
+				if (si == null || si.go == null || si.IsDestroyed)
 				{
-					if (si != null)
-						SweepList.Add(si);
+					Watched.RemoveAt(i);
+					continue;
 				}
+				if (si.item != null)
+					SweepList.Add(si);
 			}
 			_sweepAt = 0;
 			_sweeping = SweepList.Count > 0;
@@ -451,6 +453,8 @@ internal static class BagPlace
 			Ensure(item.gameObject);
 			if (!NetObjectRegistry.TryGetSyncInfo(item.gameObject, out SyncInfo si) || si == null)
 				return;
+			if (!Watched.Contains(si))
+				Watched.Add(si);
 			if (LinkMissing(item))
 				return;
 			// 直接调用 internal SyncInfo.WriteContainerInfo，消除反射调用

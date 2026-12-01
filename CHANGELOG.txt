@@ -8,6 +8,21 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
 
 
+ --- 5.5.6 (Patched) --- 01.12.2026 --- Upstream v5.5.6 Transport Optimization & Feature Sync --- 
+- Upstream v5.5.6 Synchronization (wire-compatible with 1.0.2_MPv5.5.6)
+	Added multithreaded Steam transport layer with native helper TogetherSteamIo.dll (with managed IO thread fallback), host PaceLane pacing, off-main-thread send/drain queue, and updated LiteEntitySystem.dll
+	Added SyncStep state quantization and SyncGroup4 look-position splitting to reduce bandwidth and per-frame sync overhead
+	Added CpuAdv culling and server-scoped simulation range optimizations (SimKeep / CullWorld / WorldInSimRange)
+	Added ThrowFriends / RagdollImpact teammate throwing mechanics and keybind, per-player chip selection on join, LobbyTimeoutSeconds connection timeout rule, and TeammateListDisabled rule
+	Added SuppressAchievements setting to block achievement unlocks in multiplayer (PR #83), @species command macro (PR #81), timed commands (PR #77), and crystal chunk / spider bite / leave-gear / limb-regrowth fixes
+	Updated embedded casualtiestogether-d.bin and inventory.png assets, and expanded max lobby limits (PLAYER_COUNT_LIMIT = 5, CONST_MAX_POSSIBLE_PLAYER_COUNT = 50)
+- Patched Branch Hardening & Retained Fixes
+	Clamped positive sub-0.01f item durability values in SyncStep.StepItem to 0.01f so trace remaining durability does not round to 0 and prematurely break items; gated periodic [syncstep] logs behind log.verbose
+	Preserved enabled Lobby Host Transfer, decoupled CUCoreLib/Skins, UseAck compatibility probe, NonDescriptCanSync, GunScript.lastRacked, FanTrapSync, zero-copy serialization, Unicode nickname/font fallback, and full 718-key EN / es-ES / ru-RU / zh-CN / zh-TW localization
+- Packaging & Build System
+	Bundled ScavPrototypeMP/Native/TogetherSteamIo.dll into BepInEx/plugins/Together/ (9 files in Release zip, 10 files in Debug zip with .pdb) and added optional -p:RebuildNativeSteamIo=true MSBuild native rebuild target
+
+
  --- 5.5.5 (Patched) --- 24.11.2026 --- Upstream v5.5.5 Sync & Bugfixes --- 
 - Upstream v5.5.5 Synchronization (wire-compatible with 1.0.2_MPv5.5.5)
 	Persisted custom multiplayer keybinds in SettingsJsonThing and saved immediately on rebind (PR #80)
