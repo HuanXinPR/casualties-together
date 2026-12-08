@@ -168,7 +168,7 @@ static class LiquidAffect_StreamWash_MultiplayerPatch {
 [HarmonyPatch(typeof(ElderThornbackBehaviour), nameof(ElderThornbackBehaviour.Update))]
 static class ElderThornbackBehaviour_Update_MultiplayerPatch {
     static ElderThornbackBehaviour_Update_MultiplayerPatch() {
-        // stays awake outside the 3x3, so the opt out can be checked in game
+        // stays awake outside the camera range, so the opt out can be checked in game
         ChunkSleep.Ignore(typeof(ElderThornbackBehaviour));
     }
 
@@ -222,7 +222,9 @@ static class ElderThornbackBehaviour_Update_MultiplayerPatch {
 [HarmonyPatch(typeof(ElderThornbackBehaviour), nameof(ElderThornbackBehaviour.OnDestroy))]
 static class ElderThornbackBehaviour_OnDestroy_MultiplayerPatch {
     static bool Prefix(ElderThornbackBehaviour __instance) {
-        if (__instance.build == null) {
+        if (__instance != null)
+            ElderAim.Forget(__instance.GetComponent<SpiderHandler>());
+        if (__instance == null || __instance.build == null) {
             return false;
         }
         if (!Net.IsRunning) return true;

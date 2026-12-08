@@ -859,9 +859,36 @@ namespace Together {
             plr.minigame_currentItem = null;
             plr.minigame_targetobject = new AnyObjectNetId(); // null object
 
+            Server_RemoveFromSessions(plr);
+        }
+
+        // remaining players draw hands from the last involved list. only a normal MinigameEnd
+        // used to resync that list; force-end / death / leave left the leaver's hand frozen.
+        static void Server_RemoveFromSessions(ScavPlayer plr) {
             foreach (MinigameSession sess in active_sessions) {
-                sess.involved_players.Remove(plr);
+                if (sess.involved_players.Remove(plr)) {
+                    Server_SendInvolvedToRemaining(sess);
+                }
             }
+        }
+
+        static void Server_SendInvolvedToRemaining(MinigameSession sess) {
+            if (sess.minigame_ended) {
+                return;
+            }
+            sess.involved_players.RemoveWhere(p => p == null);
+            if (sess.involved_players.Count == 0) {
+                return;
+            }
+            Server_SendCurrentInvolved(sess.involved_players.First(), sess);
+        }
+
+        // player left the lobby while still in a session
+        public static void Server_ForgetLeavingPlayer(ScavPlayer plr) {
+            if (!Net.IsRunning || !Net.IsServer || plr == null) {
+                return;
+            }
+            Server_RemoveFromSessions(plr);
         }
 
         public static void Server_ForceEndMinigameForPlayer(ScavPlayer plr) {
@@ -911,7 +938,8 @@ namespace Together {
             }
 
 
-            Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: plrids.ToList());
+            // ordered so a quick restart can't get the "with me" list before the "without me" list
+            Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, clientIds: plrids.ToList());
             // WRITER END;
 
 
@@ -1298,12 +1326,12 @@ namespace Together {
 
                 MinigameSession sess = GetSessionThisPlayerIsInvolvedIn(plr);
 
+                // RemoveFromSessions already sends the remaining players their new list
                 Server_PlayerExitedMinigame(plr);
                 if (sess != null) {
 #if !RELEASE
                     Plugin.log.LogWarning($"SERVER: MinigameEnd PROPERLY :) {DebugHelp.GetPlayerFullDebugString(clientId)} ");
 #endif
-                    Server_SendCurrentInvolved(plr, sess);
                 } else {
                     // yes this happens and its not sus 
                 }
@@ -2502,6 +2530,7 @@ namespace Together {
                 Util.IsFinite(ml) &&
                 si.IsLiquidContainer()
             ) {
+                string beforeUse = Chat.CaptureItem(si.item);
 
                 if (!healer.IsLocal) {
                     target.GetCoUtilsInstance().SelectForMPOverride();
@@ -2512,6 +2541,8 @@ namespace Together {
                 if (do_sound) {
                     ServerMain.Server_AnnounceSound(target.body.transform.position, "syringe", ServerMain.GetListOfClientIdsExceptThis(clientId));
                 }
+                if (target.plr != null)
+                    Chat.LogMedical(healer, target.plr, "injected", si.item, beforeUse);
 
                 if (DebugHelp._DEV_VISUALISE_NET_EVENTS) {
                     DebugHelp.OnNetEvent(target.body.transform.position, $"S: Syringe {healer} -> {target} item:{si}");
@@ -2538,10 +2569,15 @@ namespace Together {
         public static Limb listen_to_limb = null;
         public static float listen_to_limb_amount = 0;
 
+        static string _beforeInject;
+
         static bool Prefix(WaterContainerItem __instance, Limb limb, float amount) {
+            _beforeInject = null;
             if (!Net.IsRunning) {
                 return true;
             }
+            if (Net.IsServer)
+                _beforeInject = Chat.CaptureItem(__instance.GetComponent<Item>());
 
             limb.GetCoUtilsInstance().SelectForMPOverride();
 
@@ -2553,6 +2589,14 @@ namespace Together {
             }
 
             return true;
+        }
+
+        static void Postfix(WaterContainerItem __instance, Limb limb, float amount) {
+            if (!Net.IsRunning || !Net.IsServer || amount <= 0f || limb == null || limb.body == null)
+                return;
+            if (Minigame.game == null || Minigame.game.currentItem == null || Minigame.game.currentItem.gameObject != __instance.gameObject)
+                return;
+            Chat.LogMedicalBodies(PlayerCamera.main != null ? PlayerCamera.main.body : null, limb.body, "injected", Minigame.game.currentItem, _beforeInject);
         }
 
 #if DEBUG
@@ -3181,6 +3225,9 @@ namespace Together {
             if (__instance.cutProgress > last_cutProgress + 0.08f) {
                 last_cutProgress += 0.08f;
 
+                if (Net.IsServer && __instance.limb != null)
+                    Chat.LogMedicalBodies(PlayerCamera.main != null ? PlayerCamera.main.body : null, __instance.limb.body, "cut", cutter_item);
+
                 if (NetObjectRegistry.TryGetSyncInfo(cutter_item, out SyncInfo si)) {
                     __instance.limb.body.adrenaline = 100f;
 
@@ -3229,6 +3276,9 @@ namespace Together {
                     limb.skinHealth -= timed_progress;
                     limb.muscleHealth -= timed_progress;
                     limb.bleedAmount += timed_progress * 0.5f;
+
+                    if (target.plr != null)
+                        Chat.LogMedical(healer, target.plr, "cut", si.item);
 
                     // log the damage event
                     BodyDamageEvent last = target.GetLastDamageEvent();

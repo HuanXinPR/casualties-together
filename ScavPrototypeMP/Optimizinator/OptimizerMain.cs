@@ -87,8 +87,6 @@ public static class OptimizerMain {
 
     static void InstallCpuAdv() {
         CpuAdvConfig.Bind();
-        if (CpuAdvConfig.Enabled == null || !CpuAdvConfig.Enabled.Value)
-            return;
         SpawnHook.Apply(_harmony);
         Try(typeof(GenWatchCreate));
         Try(typeof(GenWatchPods));
@@ -116,6 +114,9 @@ public static class OptimizerMain {
             return;
         SafetyNet.Tick();
         SlowStamp.Tick();
+        FarBody.Sweep();
+        SyncInfoPark.Sweep();
+        CullWorld.UnparkInView();
         BodyViewParticles.Tick();
         WallholeZones.Tick();
         BagPlace.Tick();

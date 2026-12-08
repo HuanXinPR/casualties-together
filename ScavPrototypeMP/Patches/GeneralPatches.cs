@@ -40,21 +40,6 @@ static class PauseHandler_Update_MultiplayerPatch {
 
 
 
-[HarmonyPatch(typeof(Locale), nameof(Locale.LoadLanguage))]
-static class Locale_LoadLanguage_MultiplayerPatch {
-    static void Postfix() {
-        if (Locale.currentLang?.other == null)
-            return;
-        // make the local text for keybinds work
-        foreach (var keybind_label in Lang.EN.Where(x => x.Key.StartsWith("gameset_"))) {
-            var key = "gameset" + keybind_label.Key.TrimStart("gameset_");
-            if (!Locale.currentLang.other.ContainsKey(key)) {
-                Locale.currentLang.other[key] = Lang.Get(keybind_label.Key);
-            }
-        }
-    }
-}
-
 [HarmonyPatch(typeof(MusicManager), nameof(MusicManager.Start))]
 public static class MusicManager_Start_MultiplayerPatch {
 
@@ -394,6 +379,7 @@ static class Sound_Play_MultiplayerPatch {
 
     public static bool is_the_fucking_updateheart_shit = false;
     public static bool force = false;
+    public static bool skipStalactiteFall;
 
     public static float nontwoDimensionalvolumemultiplier = 1.5f;
 
@@ -408,6 +394,15 @@ static class Sound_Play_MultiplayerPatch {
 
 
         if (clip == null) { // cuz clip is gonna be null anyway
+            return false;
+        }
+
+        // stock turret fire is twoDimensional. a gunshot falls off from the barrel.
+        if (clip == "rifleshot")
+            twoDimensional = false;
+
+        if (clip == "stalactitefall" && skipStalactiteFall) {
+            skipStalactiteFall = false;
             return false;
         }
 
@@ -528,19 +523,16 @@ static class Sound_Play2_MultiplayerPatch {
                 } else {
                     return true;
                 }
-            } else if (
-                (clip.name.Contains("gun") || clip.name.StartsWith("shot") || clip.name.StartsWith("pistol") || clip.name.StartsWith("rifle"))
-                && GunScript_Update_MultiplayerPatch.current_executing_gun != null
-            ) {
-                // position is already provided
-
-                if (GunScript_Update_MultiplayerPatch.current_executing_gun.TryGetComponent(out TrackerGunScript gst) && gst.body.IsBodyLocal()) {
-
-                    twoDimensional = true; // since the body is local, hear this in its full form ig
+            } else if (clip.name.Contains("gun") || clip.name.StartsWith("shot") || clip.name.StartsWith("pistol") || clip.name.StartsWith("rifle")) {
+                // the shoot relay plays the clip without going through Fire, so there is no executing gun.
+                // leaving that 2D makes a shotgun on the other side of the map full volume.
+                GunScript firing = GunScript_Update_MultiplayerPatch.current_executing_gun;
+                bool localGun = firing != null && firing.TryGetComponent(out TrackerGunScript gst) && gst.body != null && gst.body.IsBodyLocal();
+                if (localGun) {
+                    twoDimensional = true;
                 } else {
-                    if (clip.name.EndsWith("shot")) {
-                        pos = Vector2.LerpUnclamped(GunScript_Update_MultiplayerPatch.current_executing_gun.transform.position, Camera.main.transform.position, 0.3f);
-                    }
+                    if (clip.name.EndsWith("shot") && firing != null && Camera.main != null)
+                        pos = Vector2.LerpUnclamped(firing.transform.position, Camera.main.transform.position, 0.3f);
                     twoDimensional = false;
                 }
 

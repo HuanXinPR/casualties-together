@@ -456,6 +456,20 @@ namespace Together {
         void __GUI__AllTheMenus() {
             try {
 
+                if (HeadlessLaunch.Busy) {
+                    GUIStyle waitStyle = new GUIStyle(GUI.skin.label);
+                    waitStyle.fontSize = 22;
+                    waitStyle.wordWrap = true;
+                    waitStyle.alignment = TextAnchor.MiddleCenter;
+                    waitStyle.normal.textColor = Color.white;
+                    GUIContent waitText = new GUIContent(HeadlessLaunch.Status);
+                    float width = Mathf.Min(Screen.width - 40f, Mathf.Max(860f, Screen.width * 0.62f));
+                    float height = Mathf.Max(72f, waitStyle.CalcHeight(waitText, width - 40f) + 36f);
+                    Rect wait = new Rect((Screen.width - width) * 0.5f, Screen.height * 0.5f - height * 0.5f, width, height);
+                    GUI.Box(wait, GUIContent.none);
+                    GUI.Label(new Rect(wait.x + 20f, wait.y + 12f, wait.width - 40f, wait.height - 24f), waitText, waitStyle);
+                }
+
                 if (
                     !Con.IsConsoleOpen() && !HostTransferUI.IsModalOpen
                 ) {
@@ -495,18 +509,29 @@ namespace Together {
                     }
 
                     try {
+                        bool fallbackModalOpen = !Con.IsConsoleOpen()
+                            && (ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen);
 
-                        GUI.enabled = !GUILayout_DropdownMenu.isOpen;
+                        // 降级 IMGUI 模态弹窗打开时禁用底层菜单、局内 UI 与下拉框控件，防止输入穿透
+                        GUI.enabled = !GUILayout_DropdownMenu.isOpen && !fallbackModalOpen;
                         __GUI__AllTheMenus();
-                        GUI.enabled = true;
 
                         if (UIInGame.main != null) {
+                            GUI.enabled = !fallbackModalOpen;
                             UIInGame.main._GUI_DoInGameUI();
                         }
 
+                        GUI.enabled = !fallbackModalOpen;
                         GUILayout_DropdownMenu.Draw();
+                        GUI.enabled = true;
 
                         if (!Con.IsConsoleOpen()) {
+                            try {
+                                ProfileConsent.DrawFallbackDialog();
+                                PlayerProfile.DrawFallbackWindow();
+                            } catch (Exception e) {
+                                log.error("FALLBACK DIALOG UI: " + e.ToString());
+                            }
                             try {
                                 UIChoicePrompt.instance._GUI_RenderUIChoicePrompt();
                             } catch (Exception e) {
@@ -827,6 +852,10 @@ namespace Together {
             // console used to drop the skin before chat was checked, so the font flipped as soon as the text box lost focus
             bool console = Con.IsConsoleOpen();
             if (!console) {
+                if (HeadlessLaunch.Busy || ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen) {
+                    return true;
+                }
+
                 if (UIMainMenu.mainmenu_open || IsAnyMenuOpen()) {
                     return true;
                 }
@@ -1379,6 +1408,18 @@ namespace Together {
                 return;
             }
 
+            // dedicated has no local body. the first player to spawn is who the camera should sit on.
+            if (Net.IsDedicatedServer && !Con._DEV_FREECAM && Spectator.GetCameraFollow() == null) {
+                foreach (ScavPlayer plr in ScavPlayer.AllPlayers) {
+                    if (plr == null || plr.body == null)
+                        continue;
+                    if (spectator_only_alive && !plr.body.alive)
+                        continue;
+                    Spectator_SetTarget(plr.netBody != null ? plr.netBody : plr.body);
+                    break;
+                }
+            }
+
             int dir = 0;
 
 
@@ -1555,7 +1596,8 @@ namespace Together {
                     ScavPlayer me = ScavPlayer.LocalPlayer;
 
                     NetBody mine = (me != null && me.body != null) ? me.netBody : null;
-                    if (!Util.IsInWoundView() && me != null && me.body != null && me.body.conscious && mine != null) {
+                    bool carryLinked = mine != null && (mine.piggybacking_on != null || mine.carrying_person != null);
+                    if (!Util.IsInWoundView() && me != null && me.body != null && mine != null && (me.body.conscious || carryLinked)) {
                         float pgbkbutton_hght = 80 * uisc;
                         NetBody riding = mine.piggybacking_on;
                         NetBody carried = mine.carrying_person;
@@ -1742,6 +1784,16 @@ namespace Together {
             if (Net.IsDedicatedServer) { // this is ui shit
                 return;
             }
+            // 双模自适应：仅当 CUCoreLib 轮盘真实成功创建屏幕时接管；版本不兼容或打开失败时立即无缝回退经典 IMGUI 交互菜单
+            if (PlayerRadial.IsAvailable && !PlayerRadial.OpenFailed) {
+                if (!PlayerRadial.IsScreenActive) {
+                    PlayerRadial.Open();
+                }
+                if (PlayerRadial.IsScreenActive) {
+                    PlayerRadial.Tick();
+                    return;
+                }
+            }
 
             float uisc = UIBullshit.uiScale;
 
@@ -1749,7 +1801,7 @@ namespace Together {
             float buttonysize = 45 * uisc;
 
             float menufullsizex = buttonxsize * 4;
-            float menufullsizey = buttonysize * 2.5f;
+            float menufullsizey = buttonysize * 3.5f;
 
 
             ScavPlayer me = ScavPlayer.LocalPlayer;
@@ -1869,15 +1921,22 @@ namespace Together {
                 )) {
 
                     Body targetbody = interaction_menu_target_body.body;
+                    if (me != null && interaction_menu_target_body.plr != null
+                        && !ProfileConsent.May(me, interaction_menu_target_body.plr, d => d.FeedBlood)) {
+                        StopPlayerInteractionMenu();
+                        return;
+                    }
                     if (
-                        !MedicalSync.IsRefusingHelp(targetbody)// || dragitem.Stats.ignoreDepression // maybe nah?
+                        !MedicalSync.IsRefusingHelp(targetbody) || dragitem.Stats.ignoreDepression
                     ) {
                         if (ItemSync.TryGetSyncInfo(dragitem, out SyncInfo si)) {
                             si.SetIgnoreTimeForRoundTrip();
 
                             Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestUseItem, si.syncId, interaction_menu_target_body.netId, true);
                         }
-                        if (Multiplayer.rules.ConsentForFeeding && targetbody.conscious) {
+                        if (Multiplayer.rules.ConsentForFeeding && targetbody.conscious
+                            && interaction_menu_target_body.plr != null
+                            && !ProfileConsent.IsAlways(me, interaction_menu_target_body.plr, d => d.FeedBlood)) {
                             PlayerCamera.main.DoAlert(String.Format(Lang.Get("plrint_feeditem_offered"), interaction_menu_target_body.bodyName, PlayerCamera.ItemHoverDescription(dragitem).Item1));
                         } else {
                             if (Net.IsClient) {
@@ -2003,6 +2062,34 @@ namespace Together {
                 curbuttonx += 1;
             }
 
+            // 无 CUCoreLib 回退模式下补齐 Profile 与 Trust/Untrust 入口，保持功能对等
+            if (interaction_menu_target_body.IsPlayer && interaction_menu_target_body.plr != null) {
+                ScavPlayer targetPlr = interaction_menu_target_body.plr;
+                curbuttonx = 0;
+                curbuttony += 1;
+
+                if (DoPlayerInteractionMenuButton(GetNextRect(), true, Lang.Get("plrint_profile"), ref focused)) {
+                    PlayerProfile.Open(targetPlr);
+                    StopPlayerInteractionMenu();
+                    return;
+                }
+                curbuttonx += 1;
+
+                if (!targetPlr.IsLocal) {
+                    bool trusted = TrustList.IsTrusted(targetPlr.SteamId, targetPlr.playerName);
+                    if (DoPlayerInteractionMenuButton(GetNextRect(), true, Lang.Get(trusted ? "plrint_untrust" : "plrint_trust"), ref focused)) {
+                        if (trusted) {
+                            TrustList.Remove(TrustList.Get(targetPlr.SteamId, targetPlr.playerName));
+                        } else {
+                            TrustList.AddOrUpdate(targetPlr.playerName, targetPlr.SteamId, null);
+                        }
+                        StopPlayerInteractionMenu();
+                        return;
+                    }
+                    curbuttonx += 1;
+                }
+            }
+
             GUI.enabled = true;
 
             // players name
@@ -2046,6 +2133,8 @@ namespace Together {
 
         // single-purpose: called only from OnGUI only when net system is running and is in game 
         static void _GUI_DoMPUserInterface() {
+            if (Application.isBatchMode)
+                return;
 
 
 
@@ -2330,6 +2419,8 @@ namespace Together {
                     bool interactHotkeysBlocked = Con.IsConsoleOpen()
                         || Chat.CHAT_textbox_input_focused
                         || PauseHandler.paused
+                        || ProfileConsent.IsFallbackDialogOpen
+                        || PlayerProfile.IsFallbackOpen
                         || (PlayerCamera.main != null
                             && PlayerCamera.main.craftingPanel != null
                             && PlayerCamera.main.craftingPanel.activeSelf
@@ -2477,6 +2568,9 @@ namespace Together {
                 PlayerCamera.main.PlayUISound(PlayerCamera.UISoundType.Click);
 
                 interaction_menu_target_body = target;
+                if (PlayerRadial.IsAvailable) {
+                    PlayerRadial.Open();
+                }
             }
         }
         public static void StopPlayerInteractionMenu() {
@@ -2486,6 +2580,9 @@ namespace Together {
                 PlayerCamera.main.PlayUISound(PlayerCamera.UISoundType.Close);
             }
             interaction_menu_focused = false;
+            if (PlayerRadial.IsAvailable) {
+                PlayerRadial.Close();
+            }
         }
 
 
@@ -2504,7 +2601,9 @@ namespace Together {
                 __result =
                     UIInGame.interaction_menu_focused
                     || UIBullshit.IS_CURSOR_OVERLAPPING
-                    || Chat.MouseIsInteractingWithScrollbar();
+                    || Chat.MouseIsInteractingWithScrollbar()
+                    || ProfileConsent.IsFallbackDialogOpen
+                    || PlayerProfile.IsFallbackOpen;
             }
         }
     }

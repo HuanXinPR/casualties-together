@@ -77,6 +77,9 @@ namespace Together {
             if (_open || self == null || other == null || self == other || self.plr == null || other.plr == null) {
                 return;
             }
+            if (!ProfileConsent.May(self.plr, other.plr, d => d.Pat)) {
+                return;
+            }
             if (!Pattable(self.body) || !Pattable(other.body) || Tied(self, other)) {
                 return;
             }
@@ -216,7 +219,8 @@ namespace Together {
             // the body under the hand. the patter's player record can point at the wrong body.
             if (body != from.body && BuffReady(victim.plr.playerId.id, now)) {
                 body.traumaAmount = Mathf.Max(0f, body.traumaAmount - TraumaRelief);
-                body.happiness = Mathf.Clamp(body.happiness + MoodGain, -100f, 100f);
+                float span = body.charType == 2 ? 151.51515f : 100f;
+                body.happiness = Mathf.Clamp(body.happiness + MoodGain, -span, span);
                 victim.last_mood = body.happiness;
                 BuffReadyAt[victim.plr.playerId.id] = now;
                 MedicalSync.Server_QueueSendCharacterHealth(victim, true);
@@ -413,7 +417,7 @@ namespace Together {
             const int n = 256;
             Texture2D tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
             tex.wrapMode = TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Bilinear;
+            tex.filterMode = FilterMode.Point;
             Color[] pix = new Color[n * n];
             float half = (n - 1) * 0.5f;
             for (int y = 0; y < n; y++) {
@@ -460,26 +464,31 @@ namespace Together {
         }
 
         static void EnsureArt() {
+            // return if already loaded
             if (_arms != null) {
                 return;
             }
-            Texture2D a1 = Load("headpat_arm1.png");
-            Texture2D a2 = Load("headpat_arm2.png");
-            Texture2D a3 = Load("headpat_arm3.png");
-            _heads[0] = Load("headpat_head0.png");
-            _heads[1] = Load("headpat_head1.png");
-            _heads[2] = Load("headpat_head2.png");
-            if (a1 == null || a2 == null || a3 == null) {
-                return;
+            Sprite[] _armSprites = new Sprite[3];
+            // load headpat arms and every headpat head (expie,milky,dune)
+            for (int i = 0; i < 3; i++) {
+                Sprite _tempArm = CoopModAssets.LoadSprite("headpat_arm" + (i + 1).ToString() + ".png");
+                Sprite _tempHead = CoopModAssets.LoadSprite("headpat_head" + i.ToString() + ".png");
+                if (_tempArm == null || _tempHead == null) {
+                    return;
+                }
+                _armSprites[i] = _tempArm;
+                _heads[i] = _tempHead.texture;
             }
-            _armW = a1.width;
-            _armH = a1.height;
+
+            _armW = _armSprites[0].texture.width;
+            _armH = _armSprites[0].texture.height;
+
             Texture2D sheet = new Texture2D(_armW * 3, _armH, TextureFormat.RGBA32, false);
-            sheet.filterMode = FilterMode.Bilinear;
+            sheet.filterMode = FilterMode.Point;
             sheet.wrapMode = TextureWrapMode.Clamp;
-            sheet.SetPixels(0, 0, _armW, _armH, a1.GetPixels());
-            sheet.SetPixels(_armW, 0, _armW, _armH, a2.GetPixels());
-            sheet.SetPixels(_armW * 2, 0, _armW, _armH, a3.GetPixels());
+            sheet.SetPixels(0, 0, _armW, _armH, _armSprites[0].texture.GetPixels());
+            sheet.SetPixels(_armW, 0, _armW, _armH, _armSprites[1].texture.GetPixels());
+            sheet.SetPixels(_armW * 2, 0, _armW, _armH, _armSprites[2].texture.GetPixels());
             sheet.Apply(false, false);
             _arms = sheet;
             _armPix = sheet.GetPixels32();
@@ -488,20 +497,6 @@ namespace Together {
                     _headPix[i] = _heads[i].GetPixels32();
                 }
             }
-        }
-
-        static Texture2D Load(string name) {
-            byte[] bytes = CoopModAssets.ReadResource("textures." + name);
-            if (bytes == null) {
-                return null;
-            }
-            Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            if (!ImageConversion.LoadImage(tex, bytes)) {
-                return null;
-            }
-            tex.filterMode = FilterMode.Bilinear;
-            tex.wrapMode = TextureWrapMode.Clamp;
-            return tex;
         }
 
         [HarmonyPatch(typeof(Body), nameof(Body.Attack))]

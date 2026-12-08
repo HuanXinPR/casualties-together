@@ -50,6 +50,7 @@ internal static class Settings_DefaultSettings_Patch {
             }
 
         KeybindPersistence.RestoreSavedDefaults(__result);
+        AudioMute.Include(__result);
     }
 }
 [HarmonyPatch(typeof(SettingsMenu), nameof(SettingsMenu.Start))]
@@ -110,8 +111,13 @@ public static class Util_UnityExtensions {
             GameObject.Destroy(uo.GameObject());
     }
     public static void DestroyGameObjectImmediate(this UnityEngine.Object uo) {
-        if (uo != null)
-            GameObject.DestroyImmediate(uo.GameObject());
+        if (uo != null) {
+            try {
+                GameObject.DestroyImmediate(uo.GameObject());
+            } catch (Exception e) {
+                log.error(e);
+            }
+        }
     }
 
     public static Component GetOrAddComponent(this UnityEngine.Object uo, Type componentType) {
@@ -133,6 +139,16 @@ public static class Util_UnityExtensions {
 }
 
 public static class Util_MiscSystemExtensions {
+    public static object SafeDynamicInvoke(this Delegate d, params object[] args) {
+        if (d != null) {
+            try {
+                return d.DynamicInvoke(args);
+            } catch (Exception) {
+
+            }
+        }
+        return null;
+    }
 
     public static void AddIfNotPresent<T>(this List<T> list, T value) {
         if (!list.Contains(value))
@@ -163,6 +179,10 @@ public static class Util_MiscSystemExtensions {
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float ToFloat(this bool b) {
+        return b ? 1f : 0f;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ToInt32(this bool b) {
         return b ? 1 : 0;
     }
@@ -177,6 +197,14 @@ public static class Util_MiscSystemExtensions {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool ToBool(this int i) {
         return i != 0;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ToBool(this float i) {
+        return i != 0f;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ToBoolApprox(this float i) {
+        return !Mathf.Approximately(i, 0f);
     }
 
 
@@ -318,7 +346,7 @@ public static class Util_MiscSystemExtensions {
         return false;
     }
     public static bool TryTrimStart(this string source, string value, out string trimmed, bool ignoreCase) {
-        if (source.StartsWith(value, ignoreCase, CultureInfo.InvariantCulture)) {
+        if (source.StartsWith(value, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) {
             trimmed = source.Substring(value.Length);
             return true;
         }
@@ -332,6 +360,9 @@ public static class Util_MiscSystemExtensions {
         }
         trimmed = source;
         return false;
+    }
+    public static Vector2 GetSize(this Texture2D t) {
+        return new Vector2(t.width, t.height);
     }
 
     public static Texture2D Clone(this Texture2D s) {
@@ -489,6 +520,15 @@ public static class Util_BodyExtensions {
     public static bool IsBodyLocal(this Body body) {
         return PlayerCamera.main.body == body;
     }
+    public static bool IsCharDune(this Body body) {
+        return body != null && body.charType == 2;
+    }
+    public static bool IsCharMilky(this Body body) {
+        return body != null && body.charType == 1;
+    }
+    public static bool IsCharExperiment(this Body body) {
+        return body != null && body.charType == 0;
+    }
     public static Vector2 GetPosition(this Body body) {
         return body.transform.position;
     }
@@ -580,10 +620,11 @@ public static class Util_BodyExtensions {
         limb.infected = false;
     }
 
-    public static void ResetHealth(this Body body, bool unmindwipe = true) {
+    public static void ResetHealth(this Body body, bool unmindwipe = true, bool regrow = true) {
         try {
             // regrow missing limbs (ts kinda broken still)
-            body.RegrowAllLimbs();
+            if (regrow)
+                body.RegrowAllLimbs();
 
             foreach (var limb in body.limbs) {
                 ResetLimbHealth(limb);
@@ -768,6 +809,17 @@ public static class Util_BodyExtensions {
         }
 
         return sb.ToString();
+    }
+
+    public static bool IsAtLayerFinish(this Body body) {
+        if (body == null) return false;
+        // OG: WorldGeneration.Update V1.0.2 the part where it opens savepanel but added fullgame and tutorial check
+        var world = Util.world;
+        if (Util.GameIsFull() && world.biomeDepth == 10 && !Util.IsTutorialWorld()) {
+            return (body.transform.position.y > (float)world.halfHeight - 5f);
+        } else {
+            return (body.transform.position.y < (float)(0L - (long)world.halfHeight) + 3.1f);
+        }
     }
 
 
@@ -979,13 +1031,17 @@ public static class Util {
         return false;
     }
 
-    [Obsolete("Use OpenPauseMenu")]
-    public static void OpenBrightnessPanel(bool open_or_nah) => OpenPauseMenu(open_or_nah);
-    public static void OpenPauseMenu(bool open_or_nah) {
+    public static void OpenPauseMenu(bool open_or_nah) => OpenPauseMenu(open_or_nah, false);
+    public static void OpenPauseMenu(bool open_or_nah, bool instant) {
         if (PauseHandler.main != null && PauseHandler.main.isPaused != open_or_nah) {
             PauseHandler.TogglePause();
+            if (instant) {
+                PauseHandler.main.pauseProgress = open_or_nah.ToFloat();
+            }
         }
     }
+    [Obsolete("Use OpenPauseMenu")]
+    public static void OpenBrightnessPanel(bool open_or_nah) => OpenPauseMenu(open_or_nah);
 
     public static void OpenSettingsPanel(bool open_or_nah) {
         OpenSettingsPanel(open_or_nah, 0);
@@ -1396,6 +1452,9 @@ public static class Util {
     public static Vector2 GetCursorPos() {
         return (UnityEngine.Input.mousePosition);
     }
+    public static Vector2 GetCameraPos() {
+        return Camera.main.transform.position;
+    }
 
 
 
@@ -1753,6 +1812,9 @@ public static class Util {
     }
 
 
+    // 原版 SwitchDir 仅允许本地主角自主转身，远端复制朝向置位该标志放行单次切换
+    public static bool AllowSwitchDir;
+
     public static void ForceSwitchDir(this Body body, bool isRight) {
         if (isRight != body.isRight) {
             ForceSwitchDir(body);
@@ -1761,8 +1823,31 @@ public static class Util {
     public static void ForceSwitchDir(this Body body) {
         var wasstanding = body.standing;
         body.standing = true;
-        body.SwitchDir(); // it works only when body.standing is true,  and it doesnt seem to break anything anyway 
+        AllowSwitchDir = true;
+        try {
+            body.SwitchDir(); // it works only when body.standing is true,  and it doesnt seem to break anything anyway
+        } finally {
+            AllowSwitchDir = false;
+        }
         body.standing = wasstanding;
+    }
+
+    // 本地主角已自行转身，仅对远端站立角色应用复制朝向，避免服务端回声二次翻转贴图
+    public static void ApplyReplicatedFacing(this Body body, bool faceRight) {
+        if (body == null || body.IsBodyLocal() || !body.standing)
+            return;
+        bool scaleRight = body.transform.localScale.x >= 0f;
+        if (body.isRight != faceRight && scaleRight == body.isRight) {
+            body.ForceSwitchDir();
+            return;
+        }
+        body.isRight = faceRight;
+        Vector3 scale = body.transform.localScale;
+        float width = Mathf.Abs(scale.x);
+        if (width < 0.0001f)
+            width = 1f;
+        scale.x = width * (faceRight ? 1f : -1f);
+        body.transform.localScale = scale;
     }
 
     public static void ResetEntropy(this Body body) {

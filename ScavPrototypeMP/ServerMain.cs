@@ -549,6 +549,9 @@ public class ServerMain : MonoBehaviour {
 
         while (!ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out plr, out pb) || !Util.IsWorldGenerated() || !Body_PlaceBody_MultiplayerPatch.has_spawn_location) { // wait until the world is generated
 
+            if (Net.IsDedicatedServer && Util.IsWorldGenerated())
+                WorldMP.DedicatedRecordSpawn(WorldGeneration.world);
+
             if (ScavPlayer.TryGetPlayerFromClientId(clientId, out plr) && plr != null) {
                 plr.ResetEntropy();
                 // regen and a late join can reach this with no character. the client
@@ -582,7 +585,8 @@ public class ServerMain : MonoBehaviour {
                     ) {
                         LateSpawnLocation(pb);
                     } else {
-                        pb.SetBodyPosition(Util.PlaceBody_FindSpawnLocation(plr.ServerPlayerState.layer_transition_x_offset, plr.body));
+                        // Body.PlaceBody 已在服务端同步 X 坐标，仅刷新新层 Y；重跑 PlaceBody_FindSpawnLocation 会在 doPod 清除后把钻探舱玩家抛回顶层
+                        pb.SetBodyPosition(new Vector2(pb.body.transform.position.x, Body_PlaceBody_MultiplayerPatch.SpawnLocation.y));
                     }
                 }
             }
@@ -853,6 +857,10 @@ public class ServerMain : MonoBehaviour {
             if (!item.Key.alive) {
                 continue;
             }
+            // 玩家档案中关闭共同睡眠授权时不计入集体睡眠判定
+            if (item.Value != null && !ProfileConsent.SleepAllowed(item.Value)) {
+                continue;
+            }
             any = true;
             // KO drops consciousness without setting sleeping. only a real sleep counts.
             if (!item.Key.sleeping) {
@@ -947,6 +955,8 @@ public class ServerMain : MonoBehaviour {
 #if FULLGAME
                             // autostart only proceeds once everyone is Ready (CharacterSelectWait).
                             if (!LobbyHostTransfer.HasRequest && !LobbyHostTransfer.Busy && !LobbyHostTransfer.AwaitingTransferredLoad && !LobbyHostTransfer.HoldLobbyAutoStart && !CharacterSelectWait.Waiting) {
+                                // 专用/无头服务器不恢复 mp_save，始终开启全新局
+                                DedicatedSettings.ForceFreshRun();
                                 Multiplayer.DoMultiplayerStatusMessageLog(Lang.GetEN("autostarting_run"));
                                 Chat.Server_ChatAnnouncement("<key:autostarting_run>");
                                 Chat.Server_ChatAnnouncement("Ready up to start...");
@@ -1042,7 +1052,7 @@ public class ServerMain : MonoBehaviour {
         }
 
         if (Util.IsWorldGenerated()) {
-            if (Net.IsDedicatedServer) {
+            if (Net.IsDedicatedServer && !DedicatedConsole.IsOpen) {
 
                 //  timer that switches the player every couple seconds
                 // but also go to main menu if theres no one on the server long enough
@@ -1057,6 +1067,7 @@ public class ServerMain : MonoBehaviour {
                             Multiplayer.DoMultiplayerStatusMessageLog(msg);
                             Chat.Server_ChatAnnouncement("<key:auto_exit_all_left>");
 
+                            DedicatedSettings.ForceFreshRun();
                             PlayerCamera.main.ToMainMenu();
                             return;
                         } else if (
@@ -1068,6 +1079,7 @@ public class ServerMain : MonoBehaviour {
                             Multiplayer.DoMultiplayerStatusMessageLog(msg);
                             Chat.Server_ChatAnnouncement("<key:auto_exit_all_died>");
 
+                            DedicatedSettings.ForceFreshRun();
                             PlayerCamera.main.ToMainMenu();
                             return;
                         }
@@ -1178,6 +1190,8 @@ public class ServerMain : MonoBehaviour {
             _real_AllPlayersExceptHost.Remove(plr);
         };
 
+        ProfileConsent.RegisterNet();
+        LadderStream.RegisterNet();
         Multiplayer.RegisterCustomServerReceiver("CustomCommand", RunClientCustomCommand);
         LayerExitWhenHostDead.Register();
 
@@ -1683,10 +1697,7 @@ public class ServerMain : MonoBehaviour {
 
         if (Util.IsWorldGenerated() && ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var plrbody)) {
 
-            if (
-                plr.IsConscious() &&
-                plr.netBody.piggybacking_on != null
-            ) {
+            if (plr.netBody.piggybacking_on != null) {
 
                 if (DebugHelp._DEV_VISUALISE_NET_EVENTS)
                     DebugHelp.OnNetEvent(
@@ -1809,7 +1820,6 @@ public class ServerMain : MonoBehaviour {
         if (
             Util.IsWorldGenerated() &&
             ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var plr, out var body) &&
-            plr.IsConscious() &&
             plr.netBody.carrying_person != null
         ) {
             var sci2 = plr.netBody.carrying_person;
@@ -1901,6 +1911,9 @@ public class ServerMain : MonoBehaviour {
 
             Limb_ImpactDamage_MultiplayerPatch.Force(limb, force, dir);
 
+            if (body.TryGetNetBody(out var hurt)) {
+                MedicalSync.Server_QueueSendCharacterHealth(hurt, true);
+            }
 
             if (limb.TryGetNetBody(out var nb) && obj.TryGetBuilding(out var b, out var si) && b.TryGetComponent(out DamagingCrate crate)) {
                 nb.OnDamageEvent(new BodyDamageEvent(b, nb, force));
@@ -1953,16 +1966,37 @@ public class ServerMain : MonoBehaviour {
     static void ServerReceiver__Push_Ego_Naxuy(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
         reader.Get(out knetid target);
 
-        if (
-            ScavPlayer.TryGetPlayerAndBodyFromClientId(
-                clientId, out var pusher_plr, out var pusher) &&
-            pusher.conscious && pusher.standing &&
-            pusher_plr.ServerPlayerState.Cooldown("push", NetBody.PUSH_COOLDOWN) &&
-            NetBody.TryGetNetBodyFromId(target, out var target_nb) &&
-            KM.DistanceCheck(pusher, target_nb.body, SharedMain.max_player_interaction_distance * 1.2f)
-        ) {
-            pusher_plr.netBody.Push(target_nb);
+        if (!ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var pusher_plr, out var pusher)) {
+            if (log.verbose)
+                log.l($"push reject {clientId} no body");
+            NetTrace.Push(false);
+            return;
         }
+        if (!(pusher.conscious && pusher.standing)) {
+            if (log.verbose)
+                log.l($"push reject {clientId} down");
+            NetTrace.Push(false);
+            return;
+        }
+        if (!pusher_plr.ServerPlayerState.Cooldown("push", NetBody.PUSH_COOLDOWN)) {
+            if (log.verbose)
+                log.l($"push reject {clientId} cooldown");
+            NetTrace.Push(false);
+            return;
+        }
+        if (!NetBody.TryGetNetBodyFromId(target, out var target_nb)) {
+            if (log.verbose)
+                log.l($"push reject {clientId} missing {target}");
+            NetTrace.Push(false);
+            return;
+        }
+        if (!KM.DistanceCheck(pusher, target_nb.body, SharedMain.max_player_interaction_distance * 1.2f)) {
+            if (log.verbose)
+                log.l($"push reject {clientId} distance {target}");
+            NetTrace.Push(false);
+            return;
+        }
+        pusher_plr.netBody.Push(target_nb);
     }
 
     [ServerReceiver((byte)NetmsgId.SERVER_SetTimeScale)]
@@ -2001,6 +2035,7 @@ public class ServerMain : MonoBehaviour {
                             // 移除服务端恒为 false 的客户端静态标志误判，恢复乱序旧位置包拦截与 SetNetIgnoreTime 传送/击退防回弹窗口
                             var seqDiff = LiteEntitySystem.Utils.SequenceDiff(pack.Tick, pb._lastSyncPacketReceiveTick);
                             if (seqDiff <= 0) {
+                                NetTrace.PoseDropped();
 #if !RELEASE
                                 if (log.verbose) log.l($"OnReceiveSyncPacket {pb}: received packet that is too old, ignoring it.");
 #endif

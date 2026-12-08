@@ -57,6 +57,10 @@ static class RunSettingFloatCache {
     static bool _haveChance;
 
     static bool Prefix(string name, ref float __result) {
+        if (WorldGeneration.runSettings == null) {
+            __result = 1f;
+            return false;
+        }
         if (!Net.IsRunning)
             return true;
         int frame = Time.frameCount;
@@ -94,6 +98,26 @@ static class RunSettingFloatCache {
             _infectChance = __result;
             _haveChance = true;
         }
+    }
+}
+
+[HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.GetRunSettingBool))]
+static class RunSettingBoolMenuGuard {
+    static bool Prefix(string name, ref bool __result) {
+        if (WorldGeneration.runSettings != null)
+            return true;
+        __result = false;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.GetRunSettingInt))]
+static class RunSettingIntMenuGuard {
+    static bool Prefix(string name, ref int __result) {
+        if (WorldGeneration.runSettings != null)
+            return true;
+        __result = 0;
+        return false;
     }
 }
 
@@ -317,6 +341,10 @@ public static class Limb_Update_Tick {
     static bool Prefix(Limb __instance) {
         if (!Net.IsRunning)
             return true;
+        if (__instance != null && MedicalSync.IsPuppet(__instance.body)) {
+            MedicalSync.PaintLimb(__instance);
+            return false;
+        }
         if (__instance != null && __instance.body != null && __instance.body.GetComponent<NetBody>() != null)
             return true;
         return SlowTick.Due(__instance);

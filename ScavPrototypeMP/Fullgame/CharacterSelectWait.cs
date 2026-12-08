@@ -404,6 +404,10 @@ public static class CharacterSelectWait {
     }
 
     public static void HostBeginNewRun(bool loadSave) {
+        if (loadSave && (Net.IsDedicatedServer || Plugin.cmd_start__is_dedicated_server)) {
+            DedicatedSettings.ForceFreshRun();
+            loadSave = false;
+        }
         if (!LobbyHostTransfer.AllowRun(loadSave)) return;
         if (!Net.IsRunning || !Net.IsServer) {
             return;
@@ -419,6 +423,11 @@ public static class CharacterSelectWait {
     }
 
     public static void HostBeginLoadRun() {
+        if (Net.IsDedicatedServer || Plugin.cmd_start__is_dedicated_server) {
+            DedicatedSettings.ForceFreshRun();
+            HostBeginNewRun(false);
+            return;
+        }
         HostContinueDirectly();
     }
 
@@ -489,6 +498,11 @@ public static class CharacterSelectWait {
 
     // startRun -> ready gate; LoadRun / Continue -> direct load
     public static void OnStartOrLoadClicked(bool loadSave) {
+        // dedicated/headless never continues a save - always a fresh normal run.
+        if (loadSave && (Net.IsDedicatedServer || Plugin.cmd_start__is_dedicated_server)) {
+            DedicatedSettings.ForceFreshRun();
+            loadSave = false;
+        }
         if (!LobbyHostTransfer.AllowRun(loadSave)) return;
         if (!Net.IsRunning) {
             return;
@@ -570,9 +584,21 @@ public static class CharacterSelectWait {
         ForceCharSelectReadyVisual(PreRunScript.instance);
     }
 
+    public static void SendGateTo(ScavPlayer plr) {
+        if (!Net.IsServer || !Waiting || plr == null || plr.IsHost)
+            return;
+        SendWaitBeginTo(plr);
+        BroadcastProgress();
+    }
+
     static void SendOrRecordReady(bool ready, byte ch) {
         if (Net.IsServer) {
             ScavPlayer host = ScavPlayer.LocalPlayer;
+            if (host == null || !ScavPlayer.ClientIdToPlayerDict.ContainsKey(host.playerId)) {
+                // dedicated host has no body. the owner pipe is the player sitting at this lobby.
+                if (!OwnerPipe.TryGetPlayer(out host))
+                    host = null;
+            }
             if (host == null || !ScavPlayer.ClientIdToPlayerDict.ContainsKey(host.playerId)) {
                 Together.log.warn($"[CharSelect] host ready failed: local={(host != null)} id={(host != null ? host.playerId.ToString() : "null")} lobby={ScavPlayer.ClientIdToPlayerDict.Count}");
                 return;
@@ -638,6 +664,7 @@ public static class CharacterSelectWait {
             return;
         }
         EnsureUiHooks(prs);
+        MpGamemodesMenu.ApplyHostGate(prs);
 
         // clients can never back out.
         if (Net.IsClient && Waiting) {
@@ -1343,6 +1370,8 @@ public static class CharacterSelectWait {
             reader.Get(out speciesLocked);
         }
         Client_EnterWait(ready, max, suggested, speciesLocked);
+        if (Plugin.cmd_joinself)
+            Together.log.l("[owner] char select open");
     }
 
     [ClientReceiver((byte)NetmsgId.CLIENT_CharSelectProgress)]

@@ -3,6 +3,7 @@ using HarmonyLib;
 using LiteEntitySystem;
 using LiteNetLib;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -368,6 +369,10 @@ public class NetBody : MonoBehaviour {
         return null;
     }
     public void OnDamageEvent(BodyDamageEvent dmg) {
+#if FULLGAME
+        if (dmg.type == BodyDamageEvent.DamageEventType.Revive)
+            harvestedVitalParts = 0;
+#endif
         DamageHistory.Enqueue(dmg);
 #if !RELEASE
         log.l($"DAMAGE LOG: EVENT: {dmg}");
@@ -975,6 +980,10 @@ public class NetBody : MonoBehaviour {
 
 
     public byte butchering_dropmeat_skip_counter = 0;
+#if FULLGAME
+    // head, upper torso, lower torso. each can drop once per corpse while it stays attached.
+    internal byte harvestedVitalParts;
+#endif
 
     #region NET_STUFF
 
@@ -985,6 +994,16 @@ public class NetBody : MonoBehaviour {
     internal bool healthConfirm;
     public ushort _lastHealthPacketReceiveTick = 0;
     public ushort _lastSyncPacketReceiveTick = 0;
+    // standing snapshots from before the shove must not stand the body back up.
+    internal double shoveHoldUntil;
+    public void HoldPoseForShove() {
+        double until = Time.realtimeSinceStartupAsDouble + 0.9;
+        if (until > shoveHoldUntil)
+            shoveHoldUntil = until;
+    }
+    public bool ShovePoseHeld() {
+        return Time.realtimeSinceStartupAsDouble < shoveHoldUntil;
+    }
     public void SetNetIgnoreTime(float additionaltime = 0f) {
         if (Net.IsClient) {
             var t = ClientMain.RTT_IN_SECONDS_with_margin;
@@ -1439,6 +1458,9 @@ public class NetBody : MonoBehaviour {
 
         if (body.alive != last_alive) {
             butchering_dropmeat_skip_counter = 0;
+#if FULLGAME
+            harvestedVitalParts = 0;
+#endif
 
             if (head.TryGetComponent(out FacialExpression face)) {
                 face.eyeLight.enabled = body.alive
@@ -1575,6 +1597,68 @@ public class NetBody : MonoBehaviour {
             body.transform.position = pos;
         }
     }
+
+
+
+// a new species mesh is built at the layer entrance, then Body.Start stands it there.
+// the root has to be put back on the trader after that stand, or the revive stays at the top.
+internal static class RevivePlace {
+    static readonly Dictionary<int, Vector2> Pin = new Dictionary<int, Vector2>();
+    static readonly HashSet<int> Running = new HashSet<int>();
+
+    public static void Hold(ScavPlayer plr, Vector2 pos) {
+        if (plr == null)
+            return;
+        int id = plr.GetInstanceID();
+        Pin[id] = pos;
+        Apply(plr.netBody, pos);
+        if (!Running.Add(id))
+            return;
+        plr.StartCoroutine(Keep(plr, id));
+    }
+
+    public static void PlaceOnce(NetBody nb, Vector2 pos) {
+        Apply(nb, pos);
+    }
+
+    public static void ApplyIfPinned(NetBody nb) {
+        if (nb == null || nb.plr == null)
+            return;
+        if (Pin.TryGetValue(nb.plr.GetInstanceID(), out Vector2 pos))
+            Apply(nb, pos);
+    }
+
+    static IEnumerator Keep(ScavPlayer plr, int id) {
+        bool told = false;
+        for (int i = 0; i < 4; i++) {
+            yield return new WaitForFixedUpdate();
+            if (plr == null || !Pin.TryGetValue(id, out Vector2 pos))
+                break;
+            Apply(plr.netBody, pos);
+            if (!told && Net.IsServer && plr.netBody != null) {
+                told = true;
+                plr.netBody.Server_RemindPlayersCurrentState(true, true);
+            }
+        }
+        Pin.Remove(id);
+        Running.Remove(id);
+    }
+
+    static void Apply(NetBody nb, Vector2 pos) {
+        if (nb == null || nb.body == null)
+            return;
+        Body body = nb.body;
+        body.transform.position = pos;
+        if (!body.standing)
+            body.ForceStand();
+        body.transform.position = pos;
+        if (body.rb != null) {
+            body.rb.position = pos;
+            body.rb.velocity = Vector2.zero;
+        }
+        nb.SetBodyPosition(pos);
+    }
+}
 
 
 
@@ -1872,10 +1956,9 @@ public class NetBody : MonoBehaviour {
         if (carrying_person != null) {
             body.idleTime = 0f; // disable idle animations
 
-            if (Net.IsServer) {
-                if (!IsPiggybackable()) {  // drop the carried person cuz i ragdolled
-                    carrying_person.StopPiggyback();
-                }
+            // a stack still counts as piggybackable while someone is riding. a body on the ground is not.
+            if (Net.IsServer && (!body.standing || !IsPiggybackable())) {
+                carrying_person.StopPiggyback();
             }
         }
 
@@ -1885,7 +1968,7 @@ public class NetBody : MonoBehaviour {
             body.Ragdoll();
 
             var targetbody = piggybacking_on.body;
-            if (!piggybacking_on.IsPiggybackable()) { // if carrier ragdolled, cancel piggyback now
+            if (targetbody == null || !targetbody.standing || !piggybacking_on.IsPiggybackable()) {
                 StopPiggyback();
                 return;
             }
@@ -2025,6 +2108,11 @@ public class NetBody : MonoBehaviour {
             }// if im cliend im letting that slide 
         }
 
+        if (plr != null && target.plr != null
+            && !ProfileConsent.May(plr, target.plr, d => d.Pickup, alert: IsLocal && !force)) {
+            return false;
+        }
+
         if (IsLocal && !force) {
             if (Util.QuickRaycastInteractionCheck(body.transform.position, target.body.transform.position, true)) {
                 // continue to the return true;  :)
@@ -2098,6 +2186,7 @@ public class NetBody : MonoBehaviour {
 
             if (IsPlayer) {
                 if (!isinternal) {
+                    FriendThrow.Release(this);
                     if (IsBodyLocal()) {
                         Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestStopCarryPiggyback);
                     }
@@ -2132,6 +2221,11 @@ public class NetBody : MonoBehaviour {
             return false;
         }
 
+        if (plr != null && victim != null && victim.plr != null
+            && !ProfileConsent.May(plr, victim.plr, d => d.Push, alert: false)) {
+            return false;
+        }
+
         return true;
     }
 
@@ -2143,6 +2237,14 @@ public class NetBody : MonoBehaviour {
     public void Push(NetBody victim) {
 
         if (!CanPush(victim)) {
+            if (plr != null && victim != null && victim.plr != null)
+                ProfileConsent.May(plr, victim.plr, d => d.Push);
+            return;
+        }
+        if (Net.IsClient && !KM.DistanceCheck(this.body, victim.body, SharedMain.max_player_interaction_distance * 1.2f)) {
+            if (log.verbose)
+                log.l($"push skip distance {victim.netId}");
+            NetTrace.Push(false);
             return;
         }
         {
@@ -2158,27 +2260,32 @@ public class NetBody : MonoBehaviour {
         body.stamina -= 1f * PUSH_STAMINA_USE_MULTIPLIER;
         body.temperature += 0.03f * PUSH_STAMINA_USE_MULTIPLIER;
 
+        Vector2 shove = KM.NormalTo(this.body.rb.position, victim.body.rb.position, out var _) * vel;
         if (Net.IsClient) {
             var targetbody = victim.body;
             Util.PlayWorldSoundOnScreenIfInRange("landsmall1", victim.pos);
 
-            targetbody.SetVelocity(targetbody.rb.velocity + KM.NormalTo(this.body.rb.position, targetbody.rb.position, out var _) * vel);
-            // ordered delivery waited behind whatever else was on that channel, so the shove
-            // showed up only after the local prediction had already been corrected away.
+            // reliable used to sit behind chunk resends, so the pose stream corrected the
+            // prediction before the host ever saw the shove.
+            victim.HoldPoseForShove();
+            if (targetbody.standing)
+                targetbody.Ragdoll();
+            targetbody.SetVelocity(targetbody.rb.velocity + shove);
             var push = Net.CreateWriter(NetmsgId.SERVER_Push_Ego_Naxuy);
             push.Put(victim.netId);
-            Net.Client_Send(DeliveryMethod.ReliableUnordered, push);
+            Net.Client_Send(DeliveryMethod.Unreliable, push);
+            NetTrace.PushSent();
+            if (log.verbose)
+                log.l($"push send {victim.netId} {shove.x:0.0},{shove.y:0.0}");
         } else {
             // their own position stream is still the pre-push pose. ignore it until this shove is in their packets.
-            victim.SetNetIgnoreTime(0.75f);
+            victim.HoldPoseForShove();
+            victim.SetNetIgnoreTime(0.9f);
             victim.body.Ragdoll();
 
-            victim.body.SetVelocity(victim.rb.velocity + KM.NormalTo(this.rb.position,
-                                                          victim.rb.position,
-                                                          out var _) *
-                                                    vel);
+            victim.body.SetVelocity(victim.rb.velocity + shove);
 
-            victim.Server_RemindPlayersCurrentState(false);
+            victim.Server_RemindPlayersCurrentState(false, true);
 
             ServerMain.Server_AnnounceSound(victim.body.rb.position, "landsmall1", IsPlayer ? ServerMain.GetListOfClientIdsExceptThis(this.plr.playerId) : ServerMain.AllClientIds);
 
@@ -2190,6 +2297,11 @@ public class NetBody : MonoBehaviour {
                 });
                 Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, victim.plr.playerId);
             }
+            NetTrace.Push(true);
+            if (plr != null && victim.plr != null)
+                Chat.LogMedical(plr, victim.plr, "pushed", null);
+            if (log.verbose)
+                log.l($"push apply {victim.netId} shock={victim.body.shock:0} {shove.x:0.0},{shove.y:0.0}");
 
         }
 
@@ -2235,19 +2347,23 @@ public class NetBody : MonoBehaviour {
     }
 
 
-    public void Server_RemindPlayersCurrentState(bool reliable = true) {
+    public void Server_RemindPlayersCurrentState(bool reliable = true, bool everyone = false) {
         SetNetIgnoreTime();
 
         body.moveDir = Vector2.zero;
         syncBody.WriteBodyData();
 
-        if (body.IsBodyLocal()) return;
+        if (body.IsBodyLocal() && !everyone) {
+            return;
+        }
+
+        var pack = new BodyTeleportPacket(this);
 
         var writer = Net.CreateWriter(NetmsgId.CLIENT_BodyTeleportPacket);
         writer.Put(IsPlayer ? plr.playerId : ushort.MaxValue);
         writer.Put(netId);
-        writer.Put(new BodyTeleportPacket(this));
-        if (IsPlayer) {
+        writer.Put(pack);
+        if (IsPlayer && !everyone) {
             Net.Server_SendTo(reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable, writer, plr);
         } else {
             Net.Server_SendToClients(reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable, writer, clientIds: ServerMain.AllClientIdsExceptHost);
@@ -2327,6 +2443,9 @@ public class NetBody : MonoBehaviour {
             if (from.netBody == null || target.netBody == null) {
                 return;
             }
+            if (!ProfileConsent.May(from, target, d => d.Hug)) {
+                return;
+            }
             if (!from.ServerPlayerState.Cooldown("hug", RequestCooldown)) {
                 from.Server_DoAlertSingle("<key:hug_soon>");
                 return;
@@ -2340,6 +2459,10 @@ public class NetBody : MonoBehaviour {
             }
             if (InPose(from.body) || InPose(target.body)) {
                 from.Server_DoAlertSingle("<key:hug_busy>");
+                return;
+            }
+            if (ProfileConsent.IsAlways(from, target, d => d.Hug)) {
+                Start(from, target);
                 return;
             }
             ushort targetId = target.playerId.id;
@@ -2472,8 +2595,11 @@ public class NetBody : MonoBehaviour {
             if (body == null || scale <= 0f) {
                 return;
             }
+            // dune raw mood spans ±151.5 so totalHappiness (x0.66) can still reach ±100.
+            // clamping to ±100 capped displayed mood near 66.7.
             float delta = UnityEngine.Random.Range(1, 6) * scale;
-            body.happiness = Mathf.Clamp(body.happiness + delta, -100f, 100f);
+            float span = body.charType == 2 ? 151.51515f : 100f;
+            body.happiness = Mathf.Clamp(body.happiness + delta, -span, span);
         }
 
         static bool Huggable(Body body) {
@@ -2686,8 +2812,15 @@ public class NetBody : MonoBehaviour {
                 from.Server_DoAlertSingle("<key:interact_obstructed>");
                 return;
             }
+            if (!ProfileConsent.May(from, target, d => d.DuneBite)) {
+                return;
+            }
             // asleep / KO / low consciousness cannot consent - feed immediately
             if (seenUnconscious || CannotConsent(target.body)) {
+                ApplyBite(from.netBody, target.netBody);
+                return;
+            }
+            if (ProfileConsent.IsAlways(from, target, d => d.DuneBite)) {
                 ApplyBite(from.netBody, target.netBody);
                 return;
             }
@@ -2806,6 +2939,8 @@ public class NetBody : MonoBehaviour {
             victim.OnDamageEvent(new BodyDamageEvent(dune, victim, null, 30f));
             MedicalSync.ForceHealth(victim);
             MedicalSync.ForceHealth(dune);
+            if (dune.plr != null && victim.plr != null)
+                Chat.LogMedical(dune.plr, victim.plr, "bit", null);
 
             PlayLocalFx(dune.plr != null ? dune.plr.playerId.id : (ushort)0, victim.plr != null ? victim.plr.playerId.id : (ushort)0);
 

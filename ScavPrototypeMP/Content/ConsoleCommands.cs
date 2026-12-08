@@ -146,6 +146,7 @@ static class ConsoleScript_TryExecuteCommand_MultiplayerPatch {
 static class ConsoleScript_LogToConsole_MultiplayerPatch {
     static bool Prefix(ConsoleScript __instance, string text) {
 
+        DedicatedConsole.Mirror(text);
         if (Multiplayer.IsNetworkActiveAndIsServer()) {
             if (text.StartsWith("The character with Unicode value \\u")) { // cuz it spams ts
                 return true;
@@ -324,14 +325,21 @@ public class Con : CasualtiesTogetherSingleton {
 
     static bool _healReceiver;
 
-    static void HealBody(Body body) {
+    static void HealBody(Body body, bool ignoreDismembered = false) {
         if (body == null) {
             return;
         }
-        body.ResetHealth();
+        body.ResetHealth(regrow: !ignoreDismembered);
         if (Net.IsServer && body.TryGetNetBody(out NetBody nb)) {
             MedicalSync.ForceHealth(nb);
         }
+    }
+
+    static bool HealIgnoreToken(string s) {
+        if (string.IsNullOrEmpty(s))
+            return false;
+        s = s.ToLowerInvariant();
+        return s == "true" || s == "false" || s == "0" || s == "1";
     }
 
     static void OnClientHeal(ScavPlayer plr, LiteNetLib.Utils.NetDataReader reader) {
@@ -341,7 +349,10 @@ public class Con : CasualtiesTogetherSingleton {
         if (!CanCheat()) {
             return;
         }
-        HealBody(plr.body);
+        bool ignoreDismembered = false;
+        if (reader != null && reader.AvailableBytes > 0)
+            ignoreDismembered = reader.GetBool();
+        HealBody(plr.body, ignoreDismembered);
     }
     public static void ConFailIfNetworkIsRunningAndIsServer() {
         if (Net.IsRunning && Net.IsServer) {
@@ -674,6 +685,12 @@ public class Con : CasualtiesTogetherSingleton {
 
     internal static void _RegisterMultiplayerConsoleCommands() {
         var con = ConsoleScript.instance;
+        try {
+            TpDoors.Register();
+            PlayerProfile.Register();
+        } catch (Exception e) {
+            log.error("tpdoor register\n" + e);
+        }
 
         // patched commands - any missing vanilla SearchExact must not abort MP RegisterCommand (species/tele/admin).
         try {
@@ -949,18 +966,31 @@ public class Con : CasualtiesTogetherSingleton {
 
                 con.CheckForWorld();
 
+                // selector, then the old ignore flag. omitted flag reattaches limbs.
+                bool ignoreDismembered = false;
+                bool hasSelector = false;
+                string plrname = null;
+                if (args.Length == 2 && HealIgnoreToken(args[1])) {
+                    ignoreDismembered = con.ParseBool(args[1]);
+                } else if (args.Length > 1) {
+                    hasSelector = true;
+                    plrname = args[1];
+                    if (args.Length > 2)
+                        ignoreDismembered = con.ParseBool(args[2]);
+                }
+
                 // a client heal used to rewrite only their copy. the next host snapshot put it back.
-                if (Net.IsRunning && Net.IsClient && args.Length <= 1) {
+                if (Net.IsRunning && Net.IsClient && !hasSelector) {
                     LiteNetLib.Utils.NetDataWriter writer = Multiplayer.CreateNamedWriter("together.heal");
+                    writer.Put(ignoreDismembered);
                     Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
                     con.LogToConsole("Healed the player.");
                     return;
                 }
 
-                if (args.Length > 1 && Net.IsRunning) {
+                if (hasSelector && Net.IsRunning) {
                     ConFailIfNetworkIsRunningAndIsClient();
 
-                    var plrname = args[1];
                     var everyone = plrname == "@a";
 
                     var result = PerformActionOnPlayersByName(plrname, (ScavPlayer plr) => {
@@ -969,7 +999,7 @@ public class Con : CasualtiesTogetherSingleton {
                             con.LogToConsole($"ERROR: Heal: {plr.playerName} has no body.");
                             return;
                         }
-                        HealBody(plr.body);
+                        HealBody(plr.body, ignoreDismembered);
 
                         if (!everyone) {
                             con.LogToConsole("Healed: " + plr.playerName);
@@ -990,12 +1020,16 @@ public class Con : CasualtiesTogetherSingleton {
                         con.LogToConsole("ERROR: Heal: no local body.");
                         return;
                     }
-                    HealBody(PlayerCamera.main.body);
+                    HealBody(PlayerCamera.main.body, ignoreDismembered);
                     con.LogToConsole("Healed the player.");
                 }
 
             };
-            heal.argDescription = heal.argDescription.AddToArray(("player", "optional, name of a player to heal"));
+            heal.argDescription = new (string shortDesc, string longDesc)[] {
+                ("player", "optional, who to heal. defaults to you"),
+                ("bool ignoreDismember", "optional. true leaves limbs off. default reattaches them"),
+            };
+            heal.GetArgAutofill()[1] = new List<string> { "true", "false" };
 
 
 
@@ -2096,15 +2130,16 @@ public class Con : CasualtiesTogetherSingleton {
                 con.CheckArgumentCount(splited, 1);
                 var plrname = splited[1];
 
+                var plainReason = splited.Count() > 2 ? string.Join(" ", splited.Skip(2)) : "";
                 var reason = Lang.MarkMsgAsLocaleKey("ban_reason_default");
                 if (splited.Count() > 2) {
-                    reason = Lang.FormatMsg("ban_reason_custom", string.Join(" ", splited.Skip(2)));
+                    reason = Lang.FormatMsg("ban_reason_custom", plainReason);
                 }
 
                 var res = PerformActionOnPlayersByName(plrname, (ScavPlayer plr) => {
                     if (!plr.IsLocal) {
                         Plugin.log.LogInfo($"Server entered command to ban: {plr}");
-                        BanList.Add("NULL", plr.playerName, plr.SteamId);
+                        BanList.Add("NULL", plr.playerName, plr.SteamId, plainReason);
                         plr.Server_Kick(reason);
                         if (plrname != "@a") {
                             plrname = plr.playerName;
@@ -2115,7 +2150,7 @@ public class Con : CasualtiesTogetherSingleton {
                     log.l($"Banned: {plrname} - {Lang.ParseTaggedString(reason)}");
                 } else {
                     if (ulong.TryParse(plrname, out var parsed_as_steamid) && parsed_as_steamid != 0 && plrname.StartsWith("7656119")) {
-                        BanList.Add("NULL", "", parsed_as_steamid);
+                        BanList.Add("NULL", "", parsed_as_steamid, plainReason);
                         log.l($"Banned Steam ID: {parsed_as_steamid} ");
                     } else {
                         log.l($"Failed to Ban: {plrname} {res.Item2}");
@@ -2135,9 +2170,10 @@ public class Con : CasualtiesTogetherSingleton {
                 }
 
 
+                var plainReason = splited.Count() > 2 ? string.Join(" ", splited.Skip(2)) : "";
                 var reason = Lang.MarkMsgAsLocaleKey("ban_reason_default");
                 if (splited.Count() > 2) {
-                    reason = Lang.FormatMsg("ban_reason_custom", string.Join(" ", splited.Skip(2)));
+                    reason = Lang.FormatMsg("ban_reason_custom", plainReason);
                 }
 
                 var res = PerformActionOnPlayersByName(plrname, (ScavPlayer plr) => {
@@ -2147,7 +2183,7 @@ public class Con : CasualtiesTogetherSingleton {
                             throw new Exception($"{plr} does not have net peer object ????");
                         }
                         Plugin.log.LogInfo($"Server entered command to IP ban: {plr}");
-                        BanList.Add(peer.Address.ToString(), plr.playerName, plr.SteamId);
+                        BanList.Add(peer.Address.ToString(), plr.playerName, plr.SteamId, plainReason);
                         plr.Server_Kick(reason);
                         if (plrname != "@a") {
                             plrname = plr.playerName;
@@ -2159,7 +2195,7 @@ public class Con : CasualtiesTogetherSingleton {
                     log.l($"Banned: {plrname} - {Lang.ParseTaggedString(reason)}");
                 } else {
                     if (Net.TryParseIPPORT(plrname, out var realip, out var _)) {
-                        BanList.Add(realip, "", 0);
+                        BanList.Add(realip, "", 0, plainReason);
                         log.l($"Banned IP: {realip} ");
                     } else {
                         log.l($"Failed to Ban: {plrname} {res.Item2}");
@@ -2667,42 +2703,6 @@ public class Con : CasualtiesTogetherSingleton {
                 }
 
             }, null, ("player", ""), ("color", "new color")));
-
-            RegisterCommand_LocalOnly(new Command("mpdumplocale", "MP - dump locale of multiplayer mod", (string[] splited) => {
-                var con = ConsoleScript.instance;
-
-                var text = new StringBuilder("// KROKOSHA CO-OP MOD LOCALE DUMP:\n");
-
-
-                if (splited.Length > 1) {
-                    var lang = splited[1];
-
-                    text.AppendLine("\n// " + lang.ToSafeString());
-                    var lan = new Language();
-                    Dictionary<string, string> copy = new(Lang.dict[lang]);
-                    foreach (var i in copy) {
-                        lan.other[(Lang.LocalPrefixTag + i.Key)] = i.Value;
-                    }
-
-                    text.Append(JsonConvert.SerializeObject(lan, Formatting.Indented));
-                } else {
-                    foreach (var item in Lang.dict) {
-                        var lan = new Language();
-                        Dictionary<string, string> copy = new(item.Value);
-                        foreach (var i in copy) {
-                            lan.other[(Lang.LocalPrefixTag + i.Key)] = i.Value;
-                        }
-                        text.AppendLine("\n// " + item.Key);
-
-                        text.Append(JsonConvert.SerializeObject(lan, Formatting.Indented));
-                    }
-                }
-
-
-                text.AppendLine("\n// END\n// COPY IT FROM LOG FILE INSTEAD OF CONSOLE BECAUSE IT CLEARS FORMATTING HERE");
-
-                log.l(text.ToString());
-            }, null));
 
             RegisterCommand_LocalOnly(new Command("mpverbose", "MP dev - Enable verbose logging and debug screens", (string[] splited) => {
                 var target = !Multiplayer.verbose;

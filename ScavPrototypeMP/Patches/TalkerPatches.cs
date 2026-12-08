@@ -6,6 +6,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -13,6 +14,104 @@ using UnityEngine.UI;
 using Random = UnityEngine.Random;
 
 namespace Together;
+
+// the speech mesh is spawned loose in the world. culling stops Talker, then the body moves, and the line stays behind.
+public static class TalkerAnchor {
+    public static void Pull(Body body) {
+        if (!Net.IsRunning || body == null || body.talker == null)
+            return;
+        Pull(body.talker);
+    }
+
+    public static void Pull(Talker talker) {
+        if (!Net.IsRunning || talker == null || talker.text == null)
+            return;
+        Transform anchor = talker.transform;
+        Body body = talker.body != null ? talker.body : talker.GetComponent<Body>();
+        if (body != null && body.limbs != null && body.limbs.Length > 0 && body.limbs[0] != null)
+            anchor = body.limbs[0].transform;
+        // the head tilts with lean. parenting the line there rotates the words. the character root follows the body and stays upright, same place the nametag hangs.
+        Transform holder = anchor;
+        if (body != null)
+            holder = body.transform.parent != null ? body.transform.parent : body.transform;
+        if (talker.text.transform.parent != holder)
+            talker.text.transform.SetParent(holder, true);
+        talker.text.rectTransform.SetPositionAndRotation(anchor.position + Vector3.up * 4f + Vector3.back * 2.6f, Quaternion.identity);
+    }
+}
+
+[HarmonyPatch(typeof(Talker), "LateUpdate")]
+static class Talker_LateUpdate_Anchor {
+    static void Postfix(Talker __instance) {
+        if (!Net.IsRunning)
+            return;
+        TalkerAnchor.Pull(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(Talker), "OnDestroy")]
+static class Talker_OnDestroy_LooseLine {
+    static void Prefix(Talker __instance) {
+        if (!Net.IsRunning)
+            return;
+        if (__instance != null && __instance.text != null && __instance.text.transform.parent == null)
+            UnityEngine.Object.Destroy(__instance.text.gameObject);
+    }
+}
+
+// 原版 ScarfPhysics 未声明 OnEnable（直接用 Harmony 补丁该方法名会在启动阶段抛目标不存在异常）。
+// 在 Start 时挂载轻量 MonoBehaviour，借助 Unity 生命周期的真实 OnEnable 在剔除唤醒时将围巾点位瞬移到当前位置，避免拉丝。
+sealed class ScarfSnapOnEnable : MonoBehaviour {
+    static readonly FieldInfo PointsField = AccessTools.Field(typeof(ScarfPhysics), "points");
+    static readonly FieldInfo VelocitiesField = AccessTools.Field(typeof(ScarfPhysics), "velocities");
+    ScarfPhysics _scarf;
+    bool _initialized;
+
+    internal void Bind(ScarfPhysics scarf) {
+        _scarf = scarf;
+        _initialized = true;
+        // 活跃对象上 AddComponent 会先于 Bind 触发首次 OnEnable，此处显式同步一次渲染点
+        Snap();
+    }
+
+    void OnEnable() {
+        if (!_initialized)
+            return;
+        Snap();
+    }
+
+    void Snap() {
+        if (!Net.IsRunning)
+            return;
+        if (_scarf == null)
+            _scarf = GetComponent<ScarfPhysics>();
+        if (_scarf == null || _scarf.pointRenderer == null)
+            return;
+        Vector3 at = _scarf.transform.position;
+        Vector2[] points = PointsField?.GetValue(_scarf) as Vector2[];
+        Vector2[] vels = VelocitiesField?.GetValue(_scarf) as Vector2[];
+        int n = _scarf.pointRenderer.positionCount;
+        for (int i = 0; i < n; i++) {
+            _scarf.pointRenderer.SetPosition(i, at);
+            if (points != null && i < points.Length)
+                points[i] = at;
+            if (vels != null && i < vels.Length)
+                vels[i] = Vector2.zero;
+        }
+    }
+}
+
+[HarmonyPatch(typeof(ScarfPhysics), nameof(ScarfPhysics.Start))]
+static class ScarfPhysics_Start_AttachSnap {
+    static void Postfix(ScarfPhysics __instance) {
+        if (!Net.IsRunning || __instance == null)
+            return;
+        ScarfSnapOnEnable snap = __instance.gameObject.GetComponent<ScarfSnapOnEnable>();
+        if (snap == null)
+            snap = __instance.gameObject.AddComponent<ScarfSnapOnEnable>();
+        snap.Bind(__instance);
+    }
+}
 
 // locale.GetCharacter(string) uses the camera body, so remote eats come out as experiment.
 // the override body wins, then whoever is speaking.

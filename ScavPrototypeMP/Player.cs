@@ -137,6 +137,7 @@ namespace Together {
         public Server_PlayerState ServerPlayerState = null;
 
         public ulong SteamId;
+        public ProfileConsent.RemoteConsent NetConsent;
         public Texture2D IconLarge;
         public Texture2D IconMedium;
         public Texture2D IconSmall;
@@ -780,6 +781,9 @@ namespace Together {
             }
 
             bool IS_STEAM = Net.Transport != null && Net.Transport is TransportSteamworks;
+            // 无头伴生窗口与专用服务端共享 Steam 账号并走本地管道，按 Steam 用户拉取头像
+            if (!IS_STEAM && OwnerPipe.IsClient && SteamId != 0 && KSteam.Loaded)
+                IS_STEAM = true;
 
             if (IS_STEAM) {
                 KSteam.LoadPlayerProfilePics(this);
@@ -919,7 +923,7 @@ namespace Together {
 
 
         public string GetPersistentId() {
-            if (Net.IsRunningSteam) {
+            if (Net.IsRunningSteam || (OwnerPipe.IsClient && SteamId != 0)) {
                 return "STEAM_" + SteamId.ToString();
             }
 

@@ -129,6 +129,12 @@ public static class GeneralSettings {
     [SettingDeclarerThingyBool("setting_general_suppress_achievements")]
     public static bool SuppressAchievements = false;
 #endif
+
+    [SettingDeclarerThingyBool("setting_general_banlist")]
+    public static bool EnableGlobalBanlist = true;
+
+    [SettingDeclarerThingyBool("setting_general_highpriority")]
+    public static bool HighProcessPriority = true;
 }
 
 
@@ -199,6 +205,8 @@ public static class UIMainMenu {
 
     public static bool mainmenu_open { get; private set; }
     public static void SetOpen(bool open_or_nah) {
+        if (open_or_nah && HeadlessLaunch.Busy)
+            return;
         if (open_or_nah != mainmenu_open) {
             if (open_or_nah) {
                 Application.runInBackground = true;
@@ -323,6 +331,7 @@ public static class UIMainMenu {
 
     static Vector2 scrollbullshit = Vector2.zero;
     public static void _GUI_DrawSideMenuWithPlayerList() {
+        if (ProfileConsent.DialogOpen) return;
         if (!Net.IsRunning) return;
         if (!UIBullshit.IsAnyMenuOpen()) return;
         var ingame = Util.IsInWorld();
@@ -510,6 +519,10 @@ public static class UIMainMenu {
 
     internal static void _GUI_DrawMPMainMenu() {
         if (!mainmenu_open) return;
+        if (ProfileConsent.DialogOpen) {
+            ProfileConsent.HoldMenuInput();
+            return;
+        }
         if (Util.IsInWorld()) {
             if (PlayerCamera.main != null) { // TEMP? FOR MOVABLE WINDOWS ALLOW TS?
                 PlayerCamera.main.radialOpen = false;
@@ -843,16 +856,26 @@ public static class UIMainMenu {
             UIBullshit._GUI_SetButtonSkinTexture(GUI.skin.button, false);
 
             GUI.skin.label.alignment = TextAnchor.UpperLeft;
-            var aaaaaaaaaaaaaaaaa = new string[] {
-                Lang.Get("mmct_steam_lobbytype_private"),
-                Lang.Get("mmct_steam_lobbytype_friends"),
-                Lang.Get("mmct_steam_lobbytype_public" ),
-            };
+            bool blockPublic = GlobalBanList.IsLocalBanned();
+            var aaaaaaaaaaaaaaaaa = blockPublic
+                ? new string[] {
+                    Lang.Get("mmct_steam_lobbytype_private"),
+                    Lang.Get("mmct_steam_lobbytype_friends"),
+                }
+                : new string[] {
+                    Lang.Get("mmct_steam_lobbytype_private"),
+                    Lang.Get("mmct_steam_lobbytype_friends"),
+                    Lang.Get("mmct_steam_lobbytype_public" ),
+                };
             if (Multiplayer.IsNetworkActiveAndIsClient()) {
                 GUILayout.Label("  "); // u cant get the lobby type as a member 
             } else {
+                if (blockPublic && _STEAM_CHOSEN_LOBBYTYPE >= 2)
+                    _STEAM_CHOSEN_LOBBYTYPE = 1;
                 var oldlobbytype = _STEAM_CHOSEN_LOBBYTYPE;
                 _STEAM_CHOSEN_LOBBYTYPE = GUILayout_DropdownMenu.Dropdown(_STEAM_CHOSEN_LOBBYTYPE, aaaaaaaaaaaaaaaaa, GUILayout.Width(ipportfieldwidth));
+                if (blockPublic && _STEAM_CHOSEN_LOBBYTYPE >= 2)
+                    _STEAM_CHOSEN_LOBBYTYPE = oldlobbytype < 2 ? oldlobbytype : 1;
 
                 if (Net.IsRunning) {
                     if (oldlobbytype != _STEAM_CHOSEN_LOBBYTYPE) {
@@ -860,10 +883,24 @@ public static class UIMainMenu {
 #if PLAYTEST
                         newww = ELobbyType.k_ELobbyTypePublic;
 #endif
-                        if (SteamMatchmaking.SetLobbyType(KSteam.CURRENT_LOBBY.lobby_steamID, newww)) {
-                            log.l($"STEAM: CHANGED LOBBY TYPE TO {newww}");
-                        } else {
-                            _STEAM_CHOSEN_LOBBYTYPE = oldlobbytype;
+                        bool allowTypeChange = true;
+                        if (newww == ELobbyType.k_ELobbyTypePublic) {
+                            if (!GlobalBanList.MayHostPublic(out string denyKey)) {
+                                allowTypeChange = false;
+                                _STEAM_CHOSEN_LOBBYTYPE = oldlobbytype;
+                                Multiplayer.DoMultiplayerStatusMessageLog(Lang.Get(denyKey));
+                                Util.PlayUISound(PlayerCamera.UISoundType.Deny);
+                            }
+                        }
+                        if (allowTypeChange) {
+                            if (SteamMatchmaking.SetLobbyType(KSteam.CURRENT_LOBBY.lobby_steamID, newww)) {
+                                log.l($"STEAM: CHANGED LOBBY TYPE TO {newww}");
+                                KSteam.Server_UpdateLobbyData();
+                                if (newww == ELobbyType.k_ELobbyTypePublic)
+                                    GlobalBanList.KickBannedMembersIfPublicHost();
+                            } else {
+                                _STEAM_CHOSEN_LOBBYTYPE = oldlobbytype;
+                            }
                         }
                     }
                 }
@@ -883,19 +920,27 @@ public static class UIMainMenu {
 
         GUILayout.FlexibleSpace();
         if (GUILayout.Button(Lang.Get("mmct_steam_createlobby"), GUILayout.Height(bigheight))) {
+            if (Multiplayer.SERVER_TOGGLE_HEADLESS) {
+                HeadlessLaunch.Begin();
+                Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+            } else {
+                var type = KSteam.NumToLobbyType(_STEAM_CHOSEN_LOBBYTYPE);
+                if (type == ELobbyType.k_ELobbyTypePublic && !GlobalBanList.MayHostPublic(out string denyKey)) {
+                    Multiplayer.DoMultiplayerStatusMessageLog(Lang.Get(denyKey));
+                    Util.PlayUISound(PlayerCamera.UISoundType.Deny);
+                } else {
+                    var nettttt = Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED ? Net.NetType.DedicatedServer : Net.NetType.Host;
 
-            var type = KSteam.NumToLobbyType(_STEAM_CHOSEN_LOBBYTYPE);
+                    Multiplayer.DoMultiplayerStatusMessageLog($"User pressed Create Lobby! {type} -> {nettttt}");
 
-            var nettttt = Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED ? Net.NetType.DedicatedServer : Net.NetType.Host;
+                    TransportSteamworks.OnWantToHostLobby(
+                        nettttt,
+                        type
+                    );
 
-            Multiplayer.DoMultiplayerStatusMessageLog($"User pressed Create Lobby! {type} -> {nettttt}");
-
-            TransportSteamworks.OnWantToHostLobby(
-                nettttt,
-                type
-            );
-
-            Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                    Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                }
+            }
         }
         GUILayout.FlexibleSpace();
         if (GUILayout.Button(Lang.Get("mmct_steam_openfriendlist"), GUILayout.Height(bigheight))) {
@@ -1042,6 +1087,8 @@ public static class UIMainMenu {
         }
         Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED = GUILayout.Toggle(Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED, Lang.Get("mmct_sconfig_dedicated"));
         DoTooltipOnLastGUIRect(GUI.enabled ? "mmct_sconfig_dedicated_tooltip" : "mmct_sconfig_dedicated_disabled");
+        Multiplayer.SERVER_TOGGLE_HEADLESS = GUILayout.Toggle(Multiplayer.SERVER_TOGGLE_HEADLESS, Lang.Get("mmct_sconfig_headless"));
+        DoTooltipOnLastGUIRect(GUI.enabled ? "mmct_sconfig_headless_tooltip" : "mmct_sconfig_dedicated_disabled");
 
         GUI.enabled = ogeneabled;
 
@@ -1302,7 +1349,13 @@ public static class UIMainMenu {
                     } else {
                         if (multiplayer_method_menu == 0) {
 
-                            if (Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED) {
+                            if (Multiplayer.SERVER_TOGGLE_HEADLESS) {
+                                if (GUILayout.Button(Lang.Get("mmct_startserver"), GUILayout.Height(bigheight))) {
+                                    Multiplayer.DoMultiplayerStatusMessageLog("Start headless server clicked!");
+                                    HeadlessLaunch.Begin();
+                                    Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
+                                }
+                            } else if (Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED) {
                                 if (GUILayout.Button(Lang.Get("mmct_startserver"), GUILayout.Height(bigheight))) {
                                     Multiplayer.DoMultiplayerStatusMessageLog("Start Server clicked!");
                                     TransportLiteNetLib.OnWantToConnect(USERINPUT_IPPORT, Net.NetType.DedicatedServer);
@@ -1409,7 +1462,8 @@ public static class UIMainMenu {
 
     static string[] _CONNECTIONSECONDPANEL_TOOLBAR_STRS = new string[] {
         "AAAAAAAAA",
-        "BBBBBBBBB"
+        "BBBBBBBBB",
+        "CCCCCCCCC"
     };
     static int _CONNECTIONSECONDPANEL_TOOLBAR = 1;
     static void _GUI__ConnectionSecondPanel(Rect r2) {
@@ -1422,6 +1476,7 @@ public static class UIMainMenu {
 
             _CONNECTIONSECONDPANEL_TOOLBAR_STRS[0] = Lang.Get("mmct_plrs");
             _CONNECTIONSECONDPANEL_TOOLBAR_STRS[1] = Lang.Get("mmct_rules");
+            _CONNECTIONSECONDPANEL_TOOLBAR_STRS[2] = Lang.Get("mmct_profile");
 
             _CONNECTIONSECONDPANEL_TOOLBAR = GUILayout.Toolbar(_CONNECTIONSECONDPANEL_TOOLBAR, _CONNECTIONSECONDPANEL_TOOLBAR_STRS);
 
@@ -1880,6 +1935,8 @@ public static class UIMainMenu {
             _GUI___ConnectionSecondPanel_ContentRender_RenderRulesList(r2);
 
 
+        } else if (_CONNECTIONSECONDPANEL_TOOLBAR == 2) {
+            ProfileConsent.Draw(r2);
         }
         GUI.skin.label.alignment = TextAnchor.UpperLeft;
         GUI.skin.label.fontSize = ogfontsize;
@@ -1919,6 +1976,9 @@ public static class UIMainMenu {
 
             GUILayout.FlexibleSpace();
 
+            if (!plr.IsLocal && GUILayout.Button(Lang.Get("mmct_plr_trust")))
+                ProfileConsent.BeginTrust(plr);
+
             // kick buttons
 
             if (!plr.IsLocal && Con.CanExecuteAdminCommands()) {
@@ -1937,15 +1997,11 @@ public static class UIMainMenu {
                 // ban buttons 
                 {
                     if (GUILayout.Button(Lang.Get("mmct_plr_ban"))) {
-                        Util.DelayCallLambda(0.001f, () => {
-                            Con.ExecuteCommandAdminNoLog("ban id:" + plr.playerId.ToString());
-                        });
+                        ProfileConsent.BeginBan(plr, false);
                     }
                     if (____GUI___ConnectionSecondPanel_ContentRender_RenderDetailedPlayerList_showLitenetLibBanButton) {
                         if (GUILayout.Button(Lang.Get("mmct_plr_ipban"))) {
-                            Util.DelayCallLambda(0.001f, () => {
-                                Con.ExecuteCommandAdminNoLog("ipban id:" + plr.playerId.ToString());
-                            });
+                            ProfileConsent.BeginBan(plr, true);
                         }
                     }
                 }
@@ -2702,6 +2758,8 @@ public static class UIMainMenu {
 
                         if (val != newval) {
                             b_attr.Save(f, newval);
+                            if (f.Name == nameof(GeneralSettings.HighProcessPriority))
+                                SettingsJsonThing.json.Save();
 #if FULLGAME
                             if (f.Name == nameof(UIBullshit.USE_DEFAULT_TALKER_FONT)) {
                                 TalkerSpeciesFont.RefreshAll();

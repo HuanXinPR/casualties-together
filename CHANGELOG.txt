@@ -8,6 +8,19 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
 
 
+ --- 5.5.7 (Patched) --- 08.12.2026 --- Upstream v5.5.7 Sync, Dual-Mode UI & Headless Support --- 
+- Upstream v5.5.7 Synchronization (wire-compatible with 1.0.2_MPv5.5.7)
+	Updated LiteEntitySystem.dll (167,936 B) and switched SyncInfo._rotation to SyncVar<ByteAngle> for tighter rotation bandwidth
+	Added player radial menu, player profiles, trust list, interaction consent controls, and global ban list rule (AllowGloballyBannedPlayers)
+	Added chat item links (ItemChat), Korean (ko-KR) localization, and external JSON locale file loading
+	Added headless/dedicated server launcher & control tooling (HeadlessLaunch, HeadlessAudio, AudioMute, DedicatedConsole, DedicatedSettings, OwnerPipe, NetTrace)
+	Added HostTransfer 5s reconnect grace window, QuitProtection, and standalone HostSaveFolder save slot isolation
+	Streamlined client-side medical simulation to match upstream v5.5.7 health packet layout and synced ladder/climbable streams, remote leaning, and stalactite/turret/traps fixes
+- Patched Branch Hardening & Retained Fixes
+	Omitted the built-in Skins system and kept zero mandatory CUCoreLib dependency via dual-mode UI fallback (uses CUCoreUI panels when CUCoreLib is present and falls back cleanly to built-in IMGUI otherwise)
+	Preserved enabled Lobby Host Transfer, UseAck backward-compatible probe, NonDescriptCanSync, GunScript.lastRacked, FanTrapSync, StimulantSync, SyncStep positive 0.01f clamp & log.verbose gating, zero-copy/pooled decompression, singleplayer passthrough guards, Unicode nickname/font fallback, and full 789-key EN / es-ES / ko-KR / ru-RU / zh-CN / zh-TW localization
+
+
  --- 5.5.6 (Patched) --- 01.12.2026 --- Upstream v5.5.6 Transport Optimization & Feature Sync --- 
 - Upstream v5.5.6 Synchronization (wire-compatible with 1.0.2_MPv5.5.6)
 	Added multithreaded Steam transport layer with native helper TogetherSteamIo.dll (with managed IO thread fallback), host PaceLane pacing, off-main-thread send/drain queue, and updated LiteEntitySystem.dll

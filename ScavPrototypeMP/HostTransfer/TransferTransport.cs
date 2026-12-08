@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using CasualtiesTogetherUtils;
 using Newtonsoft.Json.Linq;
 using Steamworks;
@@ -53,6 +52,13 @@ internal static class TransferTransport {
         KSteam.CURRENT_LOBBY.ownerID = new CSteamID(owner);
         Multiplayer.INPUT_PASSWORD = password;
         if (host) {
+            // 继承原 Steam 大厅的公开/私密属性，避免新房主用本地菜单残留下拉值覆写公开标记并绕过全局封禁准入策略
+            string lobbyPub = SteamMatchmaking.GetLobbyData(new CSteamID(lobby), KSteam.LOBBYDATAKEY_PUBLIC);
+            if (lobbyPub == "1") {
+                UIMainMenu._STEAM_CHOSEN_LOBBYTYPE = 2;
+            } else if (lobbyPub == "0" && UIMainMenu._STEAM_CHOSEN_LOBBYTYPE == 2) {
+                UIMainMenu._STEAM_CHOSEN_LOBBYTYPE = 1;
+            }
             if (includesSave) PlayerCheckpoint.OnHostTransferInstalled();
             if (Net.CurrentServerInfo != null) Net.MyServerInfo = Net.CurrentServerInfo;
             // Apply before opening the listener: reconnecting players must see the
@@ -85,16 +91,4 @@ internal static class TransferTransport {
         return TransferArchive.NeedsFreshHost(root, local);
     }
 
-    // QoL is optional. Scope its slot override to the save/load call only.
-    internal static IDisposable SelectQoLSave() {
-        Type type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("QoL_Unknown.SaveManager")).FirstOrDefault(t => t != null);
-        FieldInfo field = type?.GetField("CurrentSaveFile", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-        if (type != null && field == null) throw new MissingFieldException("QoL save selection changed.");
-        return new SlotScope(field);
-    }
-    private sealed class SlotScope : IDisposable {
-        private readonly FieldInfo field; private readonly object previous;
-        internal SlotScope(FieldInfo value) { field = value; previous = field?.GetValue(null); field?.SetValue(null, "save.sv"); }
-        public void Dispose() { field?.SetValue(null, previous); }
-    }
 }

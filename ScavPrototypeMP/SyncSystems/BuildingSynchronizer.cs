@@ -158,8 +158,11 @@ public class CorpseScriptMultiplayerRewrite : MonoBehaviour {
                         npc != null // but always do this for player corpses
                     ) {
 
-                        plr.body.happiness -= 3.5f * plr.body.desensitizedMult;
-                        plr.body.sicknessAmount += 6f * plr.body.desensitizedMult;
+                        // stock CorpseScript skips the mood and sickness hit for a Dune.
+                        if (plr.body.charType != 2) {
+                            plr.body.happiness -= 3.5f * plr.body.desensitizedMult;
+                            plr.body.sicknessAmount += 6f * plr.body.desensitizedMult;
+                        }
                         plr.body.desensitizedMult *= 0.9f;
                         plr.body.corpsesSeen++;
                         if (plr.body.totalHappiness < -55f) {
@@ -186,7 +189,7 @@ public class CorpseScriptMultiplayerRewrite : MonoBehaviour {
 
             plr.body.overrideLookTime = 0.5f;
             plr.body.overrideLookPos = transform.position;
-            if (plr.body.corpsesSeen < 9) {
+            if (plr.body.corpsesSeen < 9 && plr.body.charType != 2) {
                 plr.body.eyeScareTime = 0.5f;
             }
 
@@ -210,7 +213,7 @@ public class CorpseScriptMultiplayerRewrite : MonoBehaviour {
                     continue;
                 }
                 var is_attacker = witness.body.attackCooldown > 0f;
-                if (witness.body.conscious) {
+                if (witness.body.conscious && witness.body.charType != 2) {
 
 #if TESTING
                     log.l($"CORPSE BREAK APPLY MOOD DEBUFF -> {witness}");
@@ -483,10 +486,12 @@ public class BaseSpecialStaticEntityTracker : UnityEngine.MonoBehaviour {
     }
 
     public static T GetAtPos<T>(Vector2 pos) where T : BaseSpecialStaticEntityTracker {
+        // networked transforms are not bit-identical; exact Vector2 match misses vines/ropes
+        const float tolSqr = 0.1f * 0.1f;
         if (typeof(T) == typeof(TrackerStaticCaveTicks)) {
             for (int i = 0; i < TrackerStaticCaveTicks.Alive.Count; i++) {
                 TrackerStaticCaveTicks item = TrackerStaticCaveTicks.Alive[i];
-                if (item != null && (Vector2)item.transform.position == pos) {
+                if (item != null && KM.DistanceCheck_PreSqr(item.transform.position, pos, tolSqr)) {
                     return item as T;
                 }
             }
@@ -494,7 +499,7 @@ public class BaseSpecialStaticEntityTracker : UnityEngine.MonoBehaviour {
         }
         for (int i = 0; i < TrackerClimbableEntity.Alive.Count; i++) {
             TrackerClimbableEntity item = TrackerClimbableEntity.Alive[i];
-            if (item is T match && (Vector2)item.transform.position == pos) {
+            if (item is T match && KM.DistanceCheck_PreSqr(item.transform.position, pos, tolSqr)) {
                 return match;
             }
         }
@@ -510,13 +515,34 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
     internal static readonly List<TrackerClimbableEntity> Alive = new List<TrackerClimbableEntity>();
 
     void OnEnable() {
-        if (!Alive.Contains(this)) {
-            Alive.Add(this);
-        }
+        NoteAlive();
+        // cull parks with SetActive(false); keep Climbable out of allClimbables while inactive.
+        Climbable climb = GetComponent<Climbable>();
+        if (climb == null)
+            return;
+        if (Climbable.allClimbables == null)
+            Climbable.allClimbables = new List<Climbable>();
+        if (!Climbable.allClimbables.Contains(climb))
+            Climbable.allClimbables.Add(climb);
     }
 
     void OnDisable() {
-        Alive.Remove(this);
+        Climbable climb = GetComponent<Climbable>();
+        if (climb != null && Climbable.allClimbables != null)
+            Climbable.allClimbables.Remove(climb);
+    }
+
+    void NoteAlive() {
+        if (!Alive.Contains(this))
+            Alive.Add(this);
+    }
+
+    // no proximity ask/announce. ClimbableStream / LadderStream push once after worldgen / join.
+    // destruction (OnDestroy) and climb force-resync still use Server_Announce.
+    void FixedUpdate() {
+        if (!Net.IsRunning) {
+            GameObject.Destroy(this);
+        }
     }
     public const string sandvine_new_id = "Special/sandvinerope";// originally "sandvine";
     public const string climbingropeextended_id = "climbingropeextended";
@@ -575,6 +601,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
     void Awake() {
         REQ = (byte)NetmsgId.SERVER_IsThereARope__;
+        NoteAlive();
     }
 
     /*
@@ -596,15 +623,15 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             return id == spicevine_id || id == spicevineceiling_id;
         }
     }
-    // stretchy SpriteRenderer.size ropes (+ ladder) share the same scale/size apply path
-    public bool is_mushroomrope_or_sandvine => is_sandvine || is_mushroomrope || is_veinloop || is_ladder;
+    // vines use a fixed 2.5 sprite width. ladders keep their own width (applying 2.5 made 3-tile fat/half ladders).
+    public bool is_mushroomrope_or_sandvine => is_sandvine || is_mushroomrope || is_veinloop;
     public bool is_climbingropeextended => GetComponent<BuildingEntity>().id == climbingropeextended_id;
     public bool is_known_climbable => is_ladder || is_sandvine || is_mushroomrope || is_veinloop || is_climbingropeextended || is_spicevine;
 
 
-    Vector2 spritescale {
+    internal Vector2 spritescale {
         get {
-            if (is_mushroomrope_or_sandvine || is_spicevine) {
+            if (is_ladder || is_mushroomrope_or_sandvine || is_spicevine) {
                 return transform.localScale;
             }
             if (is_climbingropeextended) {
@@ -613,7 +640,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             return Vector2.one;
         }
         set {
-            if (is_mushroomrope_or_sandvine || is_spicevine) {
+            if (is_ladder || is_mushroomrope_or_sandvine || is_spicevine) {
                 transform.localScale = value;
             }
             if (is_climbingropeextended) {
@@ -621,10 +648,11 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             }
         }
     }
-    float spritey {
+    internal float spritey {
         get {
-            if (is_mushroomrope_or_sandvine) {
-                return GetComponent<SpriteRenderer>().size.y;
+            if (is_ladder || is_mushroomrope_or_sandvine) {
+                SpriteRenderer spr = GetComponent<SpriteRenderer>();
+                return spr != null ? spr.size.y : 100f;
             }
             if (is_climbingropeextended || is_spicevine) {
                 return 100;
@@ -633,6 +661,16 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         }
 
         set {
+            if (is_ladder) {
+                SpriteRenderer spr = GetComponent<SpriteRenderer>();
+                if (spr != null) {
+                    float w = spr.size.x;
+                    if (w < 0.05f)
+                        w = 1f;
+                    spr.size = new Vector2(w, value);
+                }
+                return;
+            }
             if (is_mushroomrope_or_sandvine) {
                 GetComponent<SpriteRenderer>().size = new Vector2(2.5f, value);
             }
@@ -644,8 +682,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
     bool isPointless = false;
     public bool announce_reliable = true;
-    readonly HashSet<ScavPlayer> _told = new();
-    SpriteRenderer[] _sprites;
+    internal readonly HashSet<ScavPlayer> _told = new();
     GameObject _capTop;
     GameObject _capBot;
     internal static readonly List<BuildingEntity> Caps = new List<BuildingEntity>();
@@ -689,22 +726,19 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         }
     }
 
-    static float SeeDistSqr() {
-        int chunk = WorldGeneration.CHUNKSIZE;
-        if (chunk < 1)
-            chunk = 64;
-        float dist = chunk * KrokV5Optimization.FixSimRange.WindowRadius;
-        return dist * dist;
-    }
-
     // 客机与房主的世界生成坐标可能存在微小浮点偏移，用近邻匹配避免误判绳索不存在
-    internal static TrackerClimbableEntity FindNear(Vector2 pos) {
+    internal static TrackerClimbableEntity FindNear(Vector2 pos, string wantId = null) {
         TrackerClimbableEntity best = null;
         float bestSqr = 1f;
         for (int i = 0; i < Alive.Count; i++) {
             TrackerClimbableEntity item = Alive[i];
             if (item == null)
                 continue;
+            if (!string.IsNullOrEmpty(wantId)) {
+                BuildingEntity build = item.GetComponent<BuildingEntity>();
+                if (build == null || build.id != wantId)
+                    continue;
+            }
             float sqr = ((Vector2)item.transform.position - pos).sqrMagnitude;
             if (sqr < bestSqr) {
                 bestSqr = sqr;
@@ -714,40 +748,61 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         return best;
     }
 
-    protected override bool WantsAnotherPass() {
-        if (!Net.IsServer)
+    // host-streamed vines/ropes. ladders use LadderStream (position only). spicevine stays on SyncInfo.
+    internal static bool IsRopeSynced(TrackerClimbableEntity rope) {
+        if (rope == null || rope.is_spicevine || rope.is_ladder)
             return false;
-        var climbable = GetComponent<Climbable>();
-        if (climbable == null || climbable.points == null || climbable.points.Count < 2)
-            return true;
-        return HasUntoldClient();
+        return rope.is_sandvine || rope.is_mushroomrope || rope.is_veinloop || rope.is_climbingropeextended;
     }
 
-    bool HasUntoldClient() {
-        var clients = ServerMain.AllClientIdsExceptHost;
-        for (int i = 0; i < clients.Count; i++) {
-            if (!ScavPlayer.TryGetPlayerFromClientId(clients[i], out var plr) || plr == null)
-                continue;
-            if (plr.ServerPlayerState == null || !plr.ServerPlayerState.is_loaded_in)
-                continue;
-            if (!_told.Contains(plr))
-                return true;
-        }
-        return false;
+    internal static bool IsLadderSynced(TrackerClimbableEntity rope) {
+        return rope != null && rope.is_ladder;
     }
 
-    public override void Server_Announce() {
-        var climbable = GetComponent<Climbable>();
-        if (climbable == null || climbable.points == null || climbable.points.Count < 2) {
-            if (climbable != null && !isPointless && climbable.points != null && climbable.points.Count == 0) {
-                log.error($"Rope is pointless {NetObjectRegistry.DebugStringGameObject(gameObject)}  {(Vector2)climbable.transform.position}");
-                isPointless = true;
-            }
-            was_synced = false;
+    internal static bool WantsRopePacket(TrackerClimbableEntity rope) {
+        if (!IsRopeSynced(rope))
+            return false;
+        EnsureClimbPoints(rope);
+        Climbable climbable = rope.GetComponent<Climbable>();
+        return climbable != null && climbable.points != null && climbable.points.Count >= 2;
+    }
+
+    // culled ladders never Start(), so autoSet points stay empty and the stream skips them.
+    internal static void EnsureClimbPoints(TrackerClimbableEntity rope) {
+        if (rope == null)
+            return;
+        Climbable climbable = rope.GetComponent<Climbable>();
+        if (climbable == null)
+            return;
+        if (climbable.points != null && climbable.points.Count >= 2) {
+            if (climbable.totalLength <= 0.01f)
+                climbable.CalculateTotalLength();
             return;
         }
+        if (climbable.autoSet) {
+            SpriteRenderer spr = rope.GetComponent<SpriteRenderer>();
+            if (spr == null)
+                return;
+            climbable.points = new List<Vector2>(2);
+            climbable.points.Add((Vector2)rope.transform.position + 0.5f * spr.size.y * Vector2.down);
+            climbable.points.Add((Vector2)rope.transform.position + 0.5f * spr.size.y * Vector2.up);
+            climbable.CalculateTotalLength();
+            return;
+        }
+        if (climbable.points == null || climbable.points.Count < 2)
+            return;
+        if (climbable.localPoints) {
+            for (int i = 0; i < climbable.points.Count; i++)
+                climbable.points[i] = rope.transform.TransformPoint(climbable.points[i]);
+            climbable.localPoints = false;
+        }
+        climbable.CalculateTotalLength();
+    }
 
-        // climbing forces a refresh. standing nearby only tells clients who missed the earlier pass.
+    protected override bool WantsAnotherPass() => false;
+
+    public override void Server_Announce() {
+        // climbing forces a refresh to everyone already in. baseline uses ClimbableStream / LadderStream.
         bool refresh = !announce_reliable;
         announce_reliable = true;
 
@@ -763,79 +818,100 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             targets.Add(clients[i]);
             _told.Add(plr);
         }
-        if (targets.Count == 0) {
-            was_synced = !HasUntoldClient();
+        if (targets.Count == 0)
+            return;
+
+        if (IsLadderSynced(this)) {
+            LadderStream.SendPlace(this, targets);
+            was_synced = true;
             return;
         }
 
-        var writer = Net.CreateWriter(NetmsgId.CLIENT_ThereIsARope____);
+        if (!IsRopeSynced(this))
+            return;
+        EnsureClimbPoints(this);
+        var climbable = GetComponent<Climbable>();
+        if (climbable == null || climbable.points == null || climbable.points.Count < 2) {
+            if (climbable != null && !isPointless && (climbable.points == null || climbable.points.Count == 0)) {
+                log.error($"Rope is pointless {NetObjectRegistry.DebugStringGameObject(gameObject)}  {(Vector2)climbable.transform.position}");
+                isPointless = true;
+            }
+            return;
+        }
 
+        SendRope(this, targets, !refresh);
+        was_synced = true;
+    }
+
+    internal static void SendRope(TrackerClimbableEntity rope, IReadOnlyList<knetid> targets, bool reliable) {
+        if (rope == null || targets == null || targets.Count == 0)
+            return;
+        Climbable climbable = rope.GetComponent<Climbable>();
+        BuildingEntity build = rope.GetComponent<BuildingEntity>();
+        if (climbable == null || build == null || climbable.points == null || climbable.points.Count < 2)
+            return;
+
+        var writer = Net.CreateWriter(NetmsgId.CLIENT_ThereIsARope____);
         writer.Put((Vector2)climbable.transform.position);
-        writer.Put(climbable.GetComponent<BuildingEntity>().id, true);
+        writer.Put(build.id, true);
         writer.Put(climbable.points.ToArray());
         writer.Put((float)climbable.downwardsVelocity);
+        writer.Put(rope.spritescale);
+        writer.Put(rope.spritey);
+        Net.Server_SendToClients(
+            reliable ? DeliveryMethod.ReliableUnordered : DeliveryMethod.Unreliable,
+            writer,
+            clientIds: targets);
+    }
 
-        writer.Put(spritescale);
-        writer.Put(spritey);
-
-        Net.Server_SendToClients(refresh ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableUnordered, writer, clientIds: targets);
-
-        was_synced = !HasUntoldClient();
+    public override bool CheckDist(Vector2 pos) {
+        if (Net.IsClient)
+            SweepOrphanDecorations(false);
+        var climbable = GetComponent<Climbable>();
+        if (climbable == null) {
+            Object.Destroy(this);
+            return false;
+        }
+        return true;
     }
 
     // ropes are not normal buildings, so a host explode never reaches the client copy.
     // the client explosion is visual only and leaves the vine standing.
     void OnDestroy() {
-        if (!Net.IsServer || !Util.IsWorldGenerated())
-            return;
-        var world = WorldGeneration.world;
-        if (world == null || world.generatingWorld)
-            return;
-        var build = GetComponent<BuildingEntity>();
-        if (build != null && build.GetHealth() > 0.5f)
-            return;
-        var writer = Net.CreateWriter(NetmsgId.CLIENT_NoTheresNoRopeFuckOff);
-        writer.Put((Vector2)transform.position);
-        Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
-    }
-
-
-
-    public override bool CheckDist(Vector2 pos) {
-        if (Net.IsClient)
-            SweepOrphanDecorations(false);
-
-        var climbable = GetComponent<Climbable>();
-        if (climbable == null) { // it may be sandvine begining and end decorations, i dont need to sync those
-            Object.Destroy(this);
-            return false;
-        }
-        if (NearSprite(pos))
-            return true;
-        if (climbable.points == null || climbable.points.Count == 0) {
-            if (Net.IsClient) { // to force it to request syncinfo
-                return true;
+        // stay in Alive across cull (OnDisable); only real destroy drops us.
+        Alive.Remove(this);
+        try {
+            if (!Net.IsServer || !Net.IsRunning || !Util.IsWorldGenerated())
+                return;
+            var world = WorldGeneration.world;
+            if (world == null || world.generatingWorld)
+                return;
+            var build = GetComponent<BuildingEntity>();
+            if (build != null) {
+                float hp;
+                try {
+                    hp = build.GetHealth();
+                } catch {
+                    return;
+                }
+                if (hp > 0.5f)
+                    return;
             }
-            return false;
+            if (IsLadderSynced(this)) {
+                LadderStream.SendRemove((Vector2)transform.position, ServerMain.AllClientIdsExceptHost);
+                return;
+            }
+            if (!IsRopeSynced(this))
+                return;
+            var writer = Net.CreateWriter(NetmsgId.CLIENT_NoTheresNoRopeFuckOff);
+            writer.Put((Vector2)transform.position);
+            writer.Put(build != null ? build.id : "", true);
+            Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
+        } catch (System.Exception e) {
+#if !RELEASE
+            log.warn($"TrackerClimbableEntity.OnDestroy: {e.Message}");
+#endif
         }
-        int last = climbable.points.Count - 1;
-        for (int i = 0; i < last; i++) {
-            var closest = KM.v2getClosestPointOnLine(climbable.points[i], climbable.points[i + 1], pos);
-            if ((closest - pos).sqrMagnitude < SeeDistSqr())
-                return true;
-        }
-        return false;
-    }
-
-    bool NearSprite(Vector2 pos) {
-        if (_sprites == null)
-            _sprites = GetComponentsInChildren<SpriteRenderer>(true);
-        for (int i = 0; i < _sprites.Length; i++) {
-            var sprite = _sprites[i];
-            if (sprite != null && sprite.bounds.SqrDistance(pos) <= SeeDistSqr())
-                return true;
-        }
-        return ((Vector2)transform.position - pos).sqrMagnitude < SeeDistSqr();
     }
 
 
@@ -845,15 +921,17 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
         // read the data
         reader.Get(out Vector2 pos);
+        string wantId = null;
+        if (!reader.EndOfData)
+            reader.Get(out wantId, true);
 
 #if !RELEASE
-        log.warn($"Client_NoTheresNoRopeFuckOff {pos}");
+        log.warn($"Client_NoTheresNoRopeFuckOff {pos} id={wantId}");
 #endif
 
-        var sv = FindNear(pos);
-        if (sv != null) {
+        var sv = FindNear(pos, wantId);
+        if (sv != null)
             GameObject.Destroy(sv.gameObject);
-        }
         SweepOrphanDecorations(true);
     }
 
@@ -869,41 +947,47 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         reader.Get(out Vector2 rope_pos);
         reader.Get(out string rope_resourceid, true);
 
-        var rope = FindNear(rope_pos);
-        if (rope == null) {
-            rope = UnityEngine.Object.Instantiate(Resources.Load(rope_resourceid), rope_pos, Quaternion.identity).GetOrAddComponent<TrackerClimbableEntity>();
-        }// repeat 100 0 explode_player
-        rope.transform.position = rope_pos;
-        rope.was_synced = true;
-
-
-        //OG: WorldGeneration.GenerateWorld  V5t4 , theres only two places where Ropes get created and they are the same
-        var climbable = rope.GetComponent<Climbable>();
-
-
         reader.Get(out Vector2[] newpoints);
         reader.Get(out float downwardsVelocity);
-
         reader.Get(out Vector2 scale);
         reader.Get(out float spritey);
 
-        climbable.points = new List<Vector2>(newpoints);
+        var rope = FindNear(rope_pos, rope_resourceid);
+        if (rope == null) {
+            GameObject prefab = Resources.Load<GameObject>(rope_resourceid);
+            if (prefab == null) {
+#if !RELEASE
+                log.warn($"Client_ThereIsARope: missing prefab {rope_resourceid}");
+#endif
+                return;
+            }
+            rope = UnityEngine.Object.Instantiate(prefab, rope_pos, Quaternion.identity).GetOrAddComponent<TrackerClimbableEntity>();
+        }
+        rope.transform.position = rope_pos;
+        rope.was_synced = true;
 
+        //OG: WorldGeneration.GenerateWorld  V5t4 , theres only two places where Ropes get created and they are the same
+        var climbable = rope.GetComponent<Climbable>();
+        if (climbable == null)
+            return;
 
-        climbable.downwardsVelocity = downwardsVelocity;
-
+        // size before points: vine spritey/scale drive height; ladders do not use this path.
+        if (!rope.gameObject.activeSelf)
+            rope.gameObject.SetActive(true);
         rope.spritescale = scale;
         rope.spritey = spritey;
+        climbable.points = new List<Vector2>(newpoints);
+        climbable.downwardsVelocity = downwardsVelocity;
 
         var spr = rope.GetComponent<SpriteRenderer>();
-        if (rope.is_sandvine || rope.is_veinloop) {
+        if (spr != null)
+            spr.enabled = true;
+        if (spr != null && (rope.is_sandvine || rope.is_veinloop)) {
             //OG: WorldGeneration.WorldPlaceEntities V5t5 / fullgame veinloop
             spr.color = Color.Lerp(Color.gray, Color.white, UnityEngine.Random.value);
             if (rope.is_sandvine) {
                 spr.flipX = UnityEngine.Random.value > 0.5f;
             }
-        } else if (rope.is_ladder) {
-            spr.size = new Vector2(1.5f, spr.size.y);
         }
 
         climbable.CalculateTotalLength();
@@ -967,16 +1051,20 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
 
         var thing = FindNear(pos);
-        if (thing == null) {
+        if (thing == null || !WantsRopePacket(thing)) {
             var writer = Net.CreateWriter(NetmsgId.CLIENT_NoTheresNoRopeFuckOff);
 
             writer.Put((Vector2)pos);
+            writer.Put("", true);
 
             Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: clientId);
 
             // WRITER END;
         } else {
-            thing.Server_Announce();
+            SendRope(thing, new List<knetid> { clientId }, true);
+            if (ScavPlayer.TryGetPlayerFromClientId(clientId, out var plr) && plr != null)
+                thing._told.Add(plr);
+            thing.was_synced = true;
         }
 
         // ghost em
@@ -984,6 +1072,512 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
     }
 
 
+}
+
+// one baseline per client after worldgen / join. chunk order, then quiet except destroy + climb refresh.
+internal static class ClimbableStream {
+    const int MaxRopesPerTick = 8;
+
+    sealed class Job {
+        public knetid Client;
+        public readonly List<Vector2Int> ChunkOrder = new List<Vector2Int>();
+        public readonly Dictionary<Vector2Int, List<TrackerClimbableEntity>> ByChunk =
+            new Dictionary<Vector2Int, List<TrackerClimbableEntity>>();
+        public int ChunkIndex;
+        public int RopeIndex;
+    }
+
+    static readonly Queue<Job> Jobs = new Queue<Job>();
+    static readonly HashSet<ushort> Queued = new HashSet<ushort>();
+    static readonly List<knetid> One = new List<knetid>(1);
+
+    internal static void Clear() {
+        Jobs.Clear();
+        Queued.Clear();
+    }
+
+    internal static void QueueFor(knetid clientId) {
+        if (!Net.IsServer || !Util.IsWorldGenerated())
+            return;
+        if (!ScavPlayer.TryGetPlayerFromClientId(clientId, out var plr) || plr == null)
+            return;
+        // FinishedWorldgen can beat is_loaded_in. the client is ready for ropes either way.
+        if (plr.ServerPlayerState == null)
+            return;
+        if (!Queued.Add(clientId.id))
+            return;
+
+        WorldGeneration world = WorldGeneration.world;
+        if (world == null || !world.worldExists)
+            return;
+
+        var job = new Job { Client = clientId };
+        // Alive survives cull; still scrub nulls left by destroy.
+        for (int i = TrackerClimbableEntity.Alive.Count - 1; i >= 0; i--) {
+            TrackerClimbableEntity rope = TrackerClimbableEntity.Alive[i];
+            if (rope == null) {
+                TrackerClimbableEntity.Alive.RemoveAt(i);
+                continue;
+            }
+            if (!TrackerClimbableEntity.WantsRopePacket(rope))
+                continue;
+            Vector2Int chunk = world.BlockToChunkPos(world.WorldToBlockPos(rope.transform.position));
+            if (!job.ByChunk.TryGetValue(chunk, out List<TrackerClimbableEntity> list)) {
+                list = new List<TrackerClimbableEntity>(4);
+                job.ByChunk[chunk] = list;
+                job.ChunkOrder.Add(chunk);
+            }
+            list.Add(rope);
+        }
+        job.ChunkOrder.Sort(CompareChunk);
+        Jobs.Enqueue(job);
+    }
+
+    static int CompareChunk(Vector2Int a, Vector2Int b) {
+        int dy = a.y.CompareTo(b.y);
+        return dy != 0 ? dy : a.x.CompareTo(b.x);
+    }
+
+    internal static void Tick() {
+        if (!Net.IsServer || Jobs.Count == 0)
+            return;
+        Job job = Jobs.Peek();
+        if (!ScavPlayer.TryGetPlayerFromClientId(job.Client, out var plr) || plr == null
+            || plr.ServerPlayerState == null) {
+            Finish(job);
+            return;
+        }
+
+        int sent = 0;
+        One.Clear();
+        One.Add(job.Client);
+        while (sent < MaxRopesPerTick && job.ChunkIndex < job.ChunkOrder.Count) {
+            Vector2Int chunk = job.ChunkOrder[job.ChunkIndex];
+            if (!job.ByChunk.TryGetValue(chunk, out List<TrackerClimbableEntity> list) || list == null) {
+                job.ChunkIndex++;
+                job.RopeIndex = 0;
+                continue;
+            }
+            while (sent < MaxRopesPerTick && job.RopeIndex < list.Count) {
+                TrackerClimbableEntity rope = list[job.RopeIndex++];
+                if (!TrackerClimbableEntity.WantsRopePacket(rope))
+                    continue;
+                TrackerClimbableEntity.SendRope(rope, One, true);
+                rope._told.Add(plr);
+                rope.was_synced = true;
+                sent++;
+            }
+            if (job.RopeIndex >= list.Count) {
+                job.ChunkIndex++;
+                job.RopeIndex = 0;
+                // one chunk finished this tick when budget remains - still stop so next chunk waits a frame.
+                if (sent > 0)
+                    break;
+            }
+        }
+
+        if (job.ChunkIndex >= job.ChunkOrder.Count)
+            Finish(job);
+    }
+
+    static void Finish(Job job) {
+        if (Jobs.Count > 0 && Jobs.Peek() == job)
+            Jobs.Dequeue();
+        Queued.Remove(job.Client.id);
+    }
+}
+
+// position + height/scale/points. height varies per placed ladder; width stays local.
+internal static class LadderStream {
+    const string Msg = "together.ladder";
+    const byte Place = 0;
+    const byte Remove = 1;
+    const int MaxPerTick = 12;
+
+    sealed class Job {
+        public knetid Client;
+        public readonly List<Vector2Int> ChunkOrder = new List<Vector2Int>();
+        public readonly Dictionary<Vector2Int, List<TrackerClimbableEntity>> ByChunk =
+            new Dictionary<Vector2Int, List<TrackerClimbableEntity>>();
+        public int ChunkIndex;
+        public int LadderIndex;
+        public int Total;
+        public int SentTotal;
+    }
+
+    static readonly Queue<Job> Jobs = new Queue<Job>();
+    static readonly HashSet<ushort> Queued = new HashSet<ushort>();
+    static readonly List<knetid> One = new List<knetid>(1);
+    static bool _registered;
+    static int _clientPlaceLogs;
+    static int _clientRemoveLogs;
+    static int _clientPlaces;
+    static int _clientRemoves;
+    static int _hostSendLogs;
+
+    static void L(string msg) {
+        if (log.verbose)
+            Plugin.log.LogInfo("[ladder] " + msg);
+    }
+
+    internal static void RegisterNet() {
+        if (_registered)
+            return;
+        _registered = true;
+        Multiplayer.RegisterCustomClientReceiver(Msg, OnClient);
+        L("RegisterNet client receiver ok hash=" + (uint)Msg.StableHash()
+            + " isClient=" + Net.IsClient + " isServer=" + Net.IsServer);
+    }
+
+    internal static void Clear() {
+        Jobs.Clear();
+        Queued.Clear();
+        _clientPlaceLogs = 0;
+        _clientRemoveLogs = 0;
+        _clientPlaces = 0;
+        _clientRemoves = 0;
+        _hostSendLogs = 0;
+        L("Clear stream jobs");
+    }
+
+    // pull inactive/culled ladders into Alive if the tracker was never enabled.
+    static int HarvestHostLadders() {
+        int added = 0;
+        BuildingEntity[] builds = UnityEngine.Object.FindObjectsOfType<BuildingEntity>(true);
+        for (int i = 0; i < builds.Length; i++) {
+            BuildingEntity build = builds[i];
+            if (build == null || build.id != "ladder")
+                continue;
+            TrackerClimbableEntity ladder = build.GetOrAddComponent<TrackerClimbableEntity>();
+            if (ladder == null)
+                continue;
+            if (!TrackerClimbableEntity.Alive.Contains(ladder)) {
+                TrackerClimbableEntity.Alive.Add(ladder);
+                added++;
+            }
+            TrackerClimbableEntity.EnsureClimbPoints(ladder);
+        }
+        return added;
+    }
+
+    internal static void QueueFor(knetid clientId) {
+        if (!Net.IsServer || !Util.IsWorldGenerated()) {
+            L("QueueFor skip client=" + clientId.id + " server=" + Net.IsServer
+                + " worldgen=" + Util.IsWorldGenerated());
+            return;
+        }
+        if (!ScavPlayer.TryGetPlayerFromClientId(clientId, out var plr) || plr == null) {
+            L("QueueFor no player client=" + clientId.id);
+            return;
+        }
+        if (plr.ServerPlayerState == null) {
+            L("QueueFor no ServerPlayerState client=" + clientId.id);
+            return;
+        }
+        if (!Queued.Add(clientId.id)) {
+            L("QueueFor already queued client=" + clientId.id);
+            return;
+        }
+
+        WorldGeneration world = WorldGeneration.world;
+        if (world == null || !world.worldExists) {
+            Queued.Remove(clientId.id);
+            L("QueueFor no world client=" + clientId.id);
+            return;
+        }
+
+        int harvested = HarvestHostLadders();
+        int aliveTotal = 0;
+        int aliveLadders = 0;
+        for (int i = TrackerClimbableEntity.Alive.Count - 1; i >= 0; i--) {
+            TrackerClimbableEntity rope = TrackerClimbableEntity.Alive[i];
+            if (rope == null) {
+                TrackerClimbableEntity.Alive.RemoveAt(i);
+                continue;
+            }
+            aliveTotal++;
+            if (TrackerClimbableEntity.IsLadderSynced(rope))
+                aliveLadders++;
+        }
+
+        var job = new Job { Client = clientId };
+        for (int i = TrackerClimbableEntity.Alive.Count - 1; i >= 0; i--) {
+            TrackerClimbableEntity ladder = TrackerClimbableEntity.Alive[i];
+            if (ladder == null)
+                continue;
+            if (!TrackerClimbableEntity.IsLadderSynced(ladder))
+                continue;
+            TrackerClimbableEntity.EnsureClimbPoints(ladder);
+            Vector2Int chunk = world.BlockToChunkPos(world.WorldToBlockPos(ladder.transform.position));
+            if (!job.ByChunk.TryGetValue(chunk, out List<TrackerClimbableEntity> list)) {
+                list = new List<TrackerClimbableEntity>(4);
+                job.ByChunk[chunk] = list;
+                job.ChunkOrder.Add(chunk);
+            }
+            list.Add(ladder);
+            job.Total++;
+        }
+        job.ChunkOrder.Sort(CompareChunk);
+        Jobs.Enqueue(job);
+        L("QueueFor client=" + clientId.id
+            + " harvested=" + harvested
+            + " aliveTotal=" + aliveTotal
+            + " aliveLadders=" + aliveLadders
+            + " queued=" + job.Total
+            + " chunks=" + job.ChunkOrder.Count
+            + " loadedIn=" + (plr.ServerPlayerState != null && plr.ServerPlayerState.is_loaded_in));
+    }
+
+    static int CompareChunk(Vector2Int a, Vector2Int b) {
+        int dy = a.y.CompareTo(b.y);
+        return dy != 0 ? dy : a.x.CompareTo(b.x);
+    }
+
+    internal static void Tick() {
+        if (!Net.IsServer || Jobs.Count == 0)
+            return;
+        Job job = Jobs.Peek();
+        if (!ScavPlayer.TryGetPlayerFromClientId(job.Client, out var plr) || plr == null
+            || plr.ServerPlayerState == null) {
+            L("Tick drop job client=" + job.Client.id + " sent=" + job.SentTotal + "/" + job.Total);
+            Finish(job);
+            return;
+        }
+
+        int sent = 0;
+        One.Clear();
+        One.Add(job.Client);
+        while (sent < MaxPerTick && job.ChunkIndex < job.ChunkOrder.Count) {
+            Vector2Int chunk = job.ChunkOrder[job.ChunkIndex];
+            if (!job.ByChunk.TryGetValue(chunk, out List<TrackerClimbableEntity> list) || list == null) {
+                job.ChunkIndex++;
+                job.LadderIndex = 0;
+                continue;
+            }
+            while (sent < MaxPerTick && job.LadderIndex < list.Count) {
+                TrackerClimbableEntity ladder = list[job.LadderIndex++];
+                if (!TrackerClimbableEntity.IsLadderSynced(ladder))
+                    continue;
+                SendPlace(ladder, One);
+                ladder._told.Add(plr);
+                ladder.was_synced = true;
+                sent++;
+                job.SentTotal++;
+            }
+            if (job.LadderIndex >= list.Count) {
+                job.ChunkIndex++;
+                job.LadderIndex = 0;
+                if (sent > 0)
+                    break;
+            }
+        }
+
+        if (job.ChunkIndex >= job.ChunkOrder.Count) {
+            L("Tick done client=" + job.Client.id + " sent=" + job.SentTotal + "/" + job.Total);
+            Finish(job);
+        }
+    }
+
+    static void Finish(Job job) {
+        if (Jobs.Count > 0 && Jobs.Peek() == job)
+            Jobs.Dequeue();
+        Queued.Remove(job.Client.id);
+    }
+
+    internal static void SendPlace(TrackerClimbableEntity ladder, IReadOnlyList<knetid> targets) {
+        if (ladder == null || targets == null || targets.Count == 0)
+            return;
+        TrackerClimbableEntity.EnsureClimbPoints(ladder);
+        Climbable climb = ladder.GetComponent<Climbable>();
+        Vector2[] points = climb != null && climb.points != null && climb.points.Count >= 2
+            ? climb.points.ToArray()
+            : System.Array.Empty<Vector2>();
+        Vector2 pos = (Vector2)ladder.transform.position;
+        Vector2 scale = ladder.spritescale;
+        float height = ladder.spritey;
+        var writer = Multiplayer.CreateNamedWriter(Msg);
+        writer.Put(Place);
+        writer.Put(pos);
+        writer.Put(scale);
+        writer.Put(height);
+        writer.Put(points);
+        Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: targets);
+        if (_hostSendLogs < 40) {
+            _hostSendLogs++;
+            L("host send place pos=" + pos.ToString("F1")
+                + " h=" + height.ToString("F2")
+                + " scale=" + scale.ToString("F2")
+                + " pts=" + points.Length
+                + " active=" + ladder.gameObject.activeInHierarchy
+                + " targets=" + targets.Count
+                + " bytes~=" + writer.Length);
+        }
+    }
+
+    internal static void SendRemove(Vector2 pos, IReadOnlyList<knetid> targets) {
+        if (targets == null || targets.Count == 0)
+            return;
+        var writer = Multiplayer.CreateNamedWriter(Msg);
+        writer.Put(Remove);
+        writer.Put(pos);
+        Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: targets);
+        L("host send remove pos=" + pos.ToString("F1") + " targets=" + targets.Count);
+    }
+
+    static void OnClient(LiteNetLib.Utils.NetDataReader reader) {
+        int avail = reader.AvailableBytes;
+        byte op = reader.GetByte();
+        reader.Get(out Vector2 pos);
+
+        if (op == Remove) {
+            _clientRemoves++;
+            TrackerClimbableEntity existing = TrackerClimbableEntity.FindNear(pos, "ladder");
+            if (_clientRemoveLogs < 40) {
+                _clientRemoveLogs++;
+                L("client remove #" + _clientRemoves
+                    + " pos=" + pos.ToString("F1")
+                    + " found=" + (existing != null)
+                    + " availWas=" + avail
+                    + " alive=" + CountClientLadders());
+            }
+            if (existing != null)
+                UnityEngine.Object.Destroy(existing.gameObject);
+            return;
+        }
+        if (op != Place) {
+            L("client bad op=" + op + " pos=" + pos.ToString("F1") + " availWas=" + avail);
+            return;
+        }
+
+        reader.Get(out Vector2 scale);
+        reader.Get(out float height);
+        reader.Get(out Vector2[] points);
+        if (points == null)
+            points = System.Array.Empty<Vector2>();
+
+        _clientPlaces++;
+        int aliveBefore = CountClientLadders();
+        TrackerClimbableEntity ladder = TrackerClimbableEntity.FindNear(pos, "ladder");
+        bool reused = ladder != null;
+        string stage = reused ? "reuse" : "new";
+
+        if (ladder == null) {
+            GameObject prefab = Resources.Load<GameObject>("ladder");
+            if (prefab == null) {
+                L("client place FAIL missing prefab pos=" + pos.ToString("F1")
+                    + " h=" + height.ToString("F2") + " #" + _clientPlaces);
+                return;
+            }
+            try {
+                ladder = UnityEngine.Object.Instantiate(prefab, pos, Quaternion.identity)
+                    .GetOrAddComponent<TrackerClimbableEntity>();
+                stage = "instantiate";
+            } catch (System.Exception e) {
+                L("client place FAIL instantiate pos=" + pos.ToString("F1") + " " + e.Message);
+                return;
+            }
+        }
+
+        bool wasActive = ladder.gameObject.activeSelf;
+        ladder.transform.position = pos;
+        ladder.was_synced = true;
+        if (!ladder.gameObject.activeSelf)
+            ladder.gameObject.SetActive(true);
+
+        // height before points — autoSet / EnsureClimbPoints read spr.size.y
+        ladder.spritescale = scale;
+        ladder.spritey = height;
+
+        Climbable climb = ladder.GetComponent<Climbable>();
+        SpriteRenderer spr = ladder.GetComponent<SpriteRenderer>();
+        if (spr != null)
+            spr.enabled = true;
+
+        int ptsBefore = climb != null && climb.points != null ? climb.points.Count : -1;
+        if (climb != null && points.Length >= 2) {
+            climb.points = new List<Vector2>(points);
+            climb.CalculateTotalLength();
+        } else {
+            TrackerClimbableEntity.EnsureClimbPoints(ladder);
+        }
+        int ptsAfter = climb != null && climb.points != null ? climb.points.Count : -1;
+        float len = climb != null ? climb.totalLength : -1f;
+        bool inAll = climb != null && Climbable.allClimbables != null && Climbable.allClimbables.Contains(climb);
+
+        if (_clientPlaceLogs < 60) {
+            _clientPlaceLogs++;
+            L("client place #" + _clientPlaces
+                + " " + stage
+                + " pos=" + pos.ToString("F1")
+                + " h=" + height.ToString("F2")
+                + " scale=" + scale.ToString("F2")
+                + " pktPts=" + points.Length
+                + " pts " + ptsBefore + "->" + ptsAfter
+                + " len=" + len.ToString("F2")
+                + " sprY=" + (spr != null ? spr.size.y.ToString("F2") : "null")
+                + " sprX=" + (spr != null ? spr.size.x.ToString("F2") : "null")
+                + " wasActive=" + wasActive
+                + " nowActive=" + ladder.gameObject.activeInHierarchy
+                + " sprOn=" + (spr != null && spr.enabled)
+                + " inAllClimb=" + inAll
+                + " alive " + aliveBefore + "->" + CountClientLadders()
+                + " availWas=" + avail);
+        }
+
+        // stream baseline is chunk-ordered; wipe leftover local-worldgen ladders as host copies land.
+        if (_clientPlaces == 1 || (_clientPlaces % 12) == 0)
+            SweepGhostLadders("after-place-" + _clientPlaces);
+    }
+
+    // client-only: ladders the host never confirmed. sync ids are the wrong model here (like vines).
+    internal static void SweepGhostLadders(string reason) {
+        if (!Net.IsClient || Net.IsServer)
+            return;
+        int removed = 0;
+        for (int i = TrackerClimbableEntity.Alive.Count - 1; i >= 0; i--) {
+            TrackerClimbableEntity t = TrackerClimbableEntity.Alive[i];
+            if (t == null) {
+                TrackerClimbableEntity.Alive.RemoveAt(i);
+                continue;
+            }
+            if (!TrackerClimbableEntity.IsLadderSynced(t))
+                continue;
+            if (t.was_synced)
+                continue;
+            removed++;
+            if (removed <= 24)
+                L("sweep ghost (" + reason + ") pos=" + ((Vector2)t.transform.position).ToString("F1")
+                    + " active=" + t.gameObject.activeInHierarchy);
+            UnityEngine.Object.Destroy(t.gameObject);
+        }
+        // ladders that lost their tracker (FixedUpdate strips it when !Net.IsRunning).
+        BuildingEntity[] builds = UnityEngine.Object.FindObjectsOfType<BuildingEntity>(true);
+        for (int i = 0; i < builds.Length; i++) {
+            BuildingEntity build = builds[i];
+            if (build == null || build.id != "ladder")
+                continue;
+            TrackerClimbableEntity t = build.GetComponent<TrackerClimbableEntity>();
+            if (t != null)
+                continue; // Alive pass already kept was_synced / destroyed ghosts
+            removed++;
+            if (removed <= 24)
+                L("sweep orphan-building (" + reason + ") pos="
+                    + ((Vector2)build.transform.position).ToString("F1"));
+            UnityEngine.Object.Destroy(build.gameObject);
+        }
+        if (removed > 0)
+            L("sweep done (" + reason + ") removed=" + removed + " aliveLadders=" + CountClientLadders());
+    }
+
+    static int CountClientLadders() {
+        int n = 0;
+        for (int i = 0; i < TrackerClimbableEntity.Alive.Count; i++) {
+            TrackerClimbableEntity t = TrackerClimbableEntity.Alive[i];
+            if (t != null && TrackerClimbableEntity.IsLadderSynced(t))
+                n++;
+        }
+        return n;
+    }
 }
 
 
@@ -1238,35 +1832,74 @@ internal static class TrapSupport {
 [HarmonyPatch(typeof(BuildingEntity), nameof(BuildingEntity.Update))]
 public static class BuildingEntity_Update_MultiplayerPatch {
 
-    static bool Prefix(BuildingEntity __instance, ref Vector3 __state) {
-        __state = default;
-        if (!Net.IsRunning || __instance == null)
+    static bool Prefix(BuildingEntity __instance) {
+        if (!Net.IsRunning)
             return true;
-        Rigidbody2D rb = null;
-        if (!__instance.ignoreBodyOptimize) {
-            rb = BuildingRb(__instance);
-            if (rb != null && StaticCached(rb))
-                return false;
-        }
-        // the server sends the destruction and loot; clients must not roll their own drops.
-        // the skip used to drop the break particle, the dust, and AnimalDeath with them.
-        if (Net.IsClient && __instance.GetHealth() < 0.5f) {
+        // body mode is applied once when CullWorld turns the object on.
+        if (Net.IsClient && __instance != null && __instance.GetHealth() < 0.5f)
             PlayDeathOnce(__instance);
+        return false;
+    }
+
+    // true when the mode is settled. false when the hold flag is set, so the next wake tries again.
+    internal static bool ApplyBodyMode(GameObject go) {
+        if (go == null)
+            return true;
+        BuildingEntity building = go.GetComponent<BuildingEntity>();
+        if (building == null)
+            return true;
+        if (building.ignoreBodyOptimize)
+            return false;
+        Rigidbody2D rb = BuildingRb(building);
+        if (rb == null)
+            return true;
+        WorldGeneration world = WorldGeneration.world;
+        // a fast-forward tick is not a settled mode. locking Static here left shade crawlers
+        // as platforms after the load, because the cull never asked again.
+        if (world == null || !world.worldExists || Time.timeScale > 5f) {
+            if (rb.bodyType != RigidbodyType2D.Static)
+                rb.bodyType = RigidbodyType2D.Static;
+            SimTrace.Body(go, rb, "hold", false);
             return false;
         }
-        // 松脱风扇继续走原版路径会被房主未渲染区块锁回 Static，需交由联机刚体优化接管
-        if (LooseFan(__instance, rb))
-            __instance.ignoreBodyOptimize = false;
-        // 联机模式下在 Prefix 直接接管刚体休眠状态：若落入原版 Update，房主视野外区块渲染关闭会先置 Static 清零下落速度，导致远端掉落物卡在空中
-        if (!__instance.ignoreBodyOptimize) {
-            if (rb == null)
-                rb = BuildingRb(__instance);
-            if (rb != null) {
-                BuildingOptimization(rb);
-                return false;
-            }
+        // a static body keeps the position from when it froze. the sprite can already be in the window.
+        Vector2 drawn = go.transform.position;
+        bool inRange = SharedMain.WorldInSimRange(drawn) || SharedMain.WorldInSimRange(rb.position);
+        if (inRange) {
+            bool wasStatic = rb.bodyType != RigidbodyType2D.Dynamic;
+            if (wasStatic)
+                rb.position = drawn;
+            if (rb.bodyType != RigidbodyType2D.Dynamic)
+                rb.bodyType = RigidbodyType2D.Dynamic;
+            if (!rb.simulated)
+                rb.simulated = true;
+            SimTrace.Body(go, rb, "in", true);
+            return true;
         }
+        if (rb.bodyType != RigidbodyType2D.Static)
+            rb.bodyType = RigidbodyType2D.Static;
+        SimTrace.Body(go, rb, "out", true);
         return true;
+    }
+
+    // the throw has landed. an awake building takes its mode now. a parked one takes it on the next wake.
+    internal static void ReleaseThrown(GameObject go) {
+        if (go == null)
+            return;
+        if (!go.activeInHierarchy) {
+            CullWorld.ForgetBody(go);
+            return;
+        }
+        if (ApplyBodyMode(go)) {
+            CullWorld.NoteBody(go);
+            return;
+        }
+        CullWorld.ForgetBody(go);
+    }
+
+    // the hold flag stays, so the cull stops asking.
+    internal static void KeepBodyExempt(GameObject go) {
+        CullWorld.NoteBody(go);
     }
 
     // one shot. health stays under 0.5 until the destroy packet, and Update would fire every frame.
@@ -1310,17 +1943,6 @@ public static class BuildingEntity_Update_MultiplayerPatch {
             Object.Instantiate(Resources.Load("BloodExplosion"), pos, Quaternion.identity);
         }
     }
-    sealed class SimSlot {
-        internal int Cx;
-        internal int Cy = int.MinValue;
-        internal int Gen = int.MinValue;
-        internal bool Dynamic;
-        internal bool Have;
-        internal bool FanKnown;
-        internal bool IsFan;
-    }
-
-    static readonly Dictionary<int, SimSlot> _sim = new Dictionary<int, SimSlot>();
     static int _windowGen;
     static AccessTools.FieldRef<BuildingEntity, Rigidbody2D> _buildingRb;
 
@@ -1334,68 +1956,6 @@ public static class BuildingEntity_Update_MultiplayerPatch {
 
     internal static void NoteWindowMoved() {
         _windowGen++;
-    }
-
-    static bool StaticCached(Rigidbody2D rb) {
-        if (WorldGeneration.world == null || !WorldGeneration.world.worldExists || Time.timeScale > 5f)
-            return false;
-        if (!_sim.TryGetValue(rb.GetInstanceID(), out SimSlot slot) || !slot.Have || slot.Dynamic || !slot.FanKnown || slot.IsFan)
-            return false;
-        return slot.Gen == _windowGen;
-    }
-
-    static bool LooseFan(BuildingEntity building, Rigidbody2D rb) {
-        if (rb != null && _sim.TryGetValue(rb.GetInstanceID(), out SimSlot slot) && slot.FanKnown && !slot.IsFan)
-            return false;
-        return TrapSupport.FanIsLoose(building);
-    }
-
-    static void LearnFan(SimSlot slot, Rigidbody2D rb) {
-        if (slot.FanKnown)
-            return;
-        slot.FanKnown = true;
-        slot.IsFan = rb.TryGetComponent<FanTrap>(out _);
-    }
-
-    static void BuildingOptimization(Rigidbody2D rb) {
-
-        //OG: BuildingEntity.Update V6.0-pre5 , that one liner but extended and just upgraded for multiplayer
-
-        if (!WorldGeneration.world.worldExists || !(Time.timeScale <= 5f)) {
-            if (rb.bodyType != RigidbodyType2D.Static)
-                rb.bodyType = RigidbodyType2D.Static;
-            return;
-        }
-
-        int id = rb.GetInstanceID();
-        Vector2Int chunk = ChunkStamp.ChunkOf(rb.position);
-        if (!_sim.TryGetValue(id, out SimSlot slot)) {
-            slot = new SimSlot();
-            _sim[id] = slot;
-        }
-        LearnFan(slot, rb);
-        if (slot.Have && slot.Cx == chunk.x && slot.Cy == chunk.y && slot.Gen == _windowGen) {
-            if (!slot.Dynamic)
-                return;
-            if (rb.bodyType != RigidbodyType2D.Dynamic)
-                rb.bodyType = RigidbodyType2D.Dynamic;
-            if (!rb.simulated)
-                rb.simulated = true;
-            return;
-        }
-        bool inSimRange = SharedMain.WorldInSimRange(rb.position);
-        slot.Have = true;
-        slot.Cx = chunk.x;
-        slot.Cy = chunk.y;
-        slot.Gen = _windowGen;
-        slot.Dynamic = inSimRange;
-        RigidbodyType2D want = inSimRange ? RigidbodyType2D.Dynamic : RigidbodyType2D.Static;
-        if (rb.bodyType != want)
-            rb.bodyType = want;
-        // 曾进入 Static 帧的刚体可能残留 simulated=false，恢复 Dynamic 时需同步唤醒物理模拟以保证正常自由落体
-        if (inSimRange && !rb.simulated)
-            rb.simulated = true;
-
     }
 
     // fullgame moved death/loot out of Update into CheckDamage. this rewrite no-ops when the
@@ -1421,8 +1981,41 @@ public static class BuildingEntity_CheckDamage_MultiplayerPatch {
         return true;
     }
 
+    // stock arms didDestroyRoutine then can NRE on PlayerCamera.main.body (AnimalDeath / loot range)
+    // before Destroy. without this the building stays alive and host HP free-falls on every hit.
+    static System.Exception Finalizer(BuildingEntity __instance, System.Exception __exception) {
+        if (!Net.IsRunning || Net.IsClient || __instance == null)
+            return __exception;
+        if (__instance.GetHealth() >= 0.5f || __instance.indestructible)
+            return __exception;
+        if (__instance.gameObject != null)
+            UnityEngine.Object.Destroy(__instance.gameObject);
+        return null;
+    }
+
     static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
         return FullgameBodyOptimizeSkipPatch.Rewrite(instructions);
+    }
+}
+
+// stock AnimalDeath XP reads PlayerCamera.main.body with no null check.
+[HarmonyPatch(typeof(SpiderHandler), nameof(SpiderHandler.AnimalDeath))]
+static class SpiderHandler_AnimalDeath_NullBody_MultiplayerPatch {
+    static AccessTools.FieldRef<SpiderHandler, float> _maxHealth;
+
+    static bool Prefix(SpiderHandler __instance) {
+        if (!Net.IsRunning || __instance == null)
+            return true;
+        Sound.Play("gore", __instance.transform.position);
+        if (__instance.doDeathExplode)
+            UnityEngine.Object.Instantiate(Resources.Load("BloodExplosion"), __instance.transform.position, Quaternion.identity);
+        Body local = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+        if (local != null && Vector2.Distance(__instance.transform.position, local.transform.position) < 32f) {
+            if (_maxHealth == null)
+                _maxHealth = AccessTools.FieldRefAccess<SpiderHandler, float>("maxHealth");
+            local.skills.AddExp(1, _maxHealth(__instance) / 100f);
+        }
+        return false;
     }
 }
 #endif
@@ -1637,6 +2230,11 @@ static class ClientSpiderBite {
             if (spider == null || spider is SpiderHandlerTBE || spider.GetComponent<ElderThornbackBehaviour>() != null) {
                 continue;
             }
+            // stock only bites once biteCooldown has run out. this probe used to send every half second
+            // while the client spider Update was skipped, so the cooldown never moved.
+            if (spider.biteCooldown > 0f || spider.stunTime > 0f) {
+                continue;
+            }
             int id = spider.GetInstanceID();
             if (Sent.TryGetValue(id, out float at) && now < at) {
                 continue;
@@ -1648,7 +2246,11 @@ static class ClientSpiderBite {
             if (limb == null) {
                 continue;
             }
-            Sent[id] = now + 0.5f;
+            float cool = spider.biteCoolToSet;
+            if (cool <= 0f)
+                cool = 5f;
+            spider.biteCooldown = cool;
+            Sent[id] = now + cool;
             Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_SpiderJustBitMeFuck, tracker.syncId, Util.GetLimbIndex(limb), false);
         }
     }
@@ -1675,16 +2277,192 @@ static class ClientSpiderBite {
     }
 }
 
+// join clear / stream destroy climbables that never Start()'d — stock OnDestroy NREs on null allClimbables.
+[HarmonyPatch(typeof(Climbable), nameof(Climbable.OnDestroy))]
+static class Climbable_OnDestroy_NullSafe {
+    static bool Prefix(Climbable __instance) {
+        if (Climbable.allClimbables == null)
+            return false;
+        Climbable.allClimbables.Remove(__instance);
+        return false;
+    }
+}
+
+// inactive climbables stay in allClimbables; skip them so parked sprites are not silent grab targets.
+[HarmonyPatch(typeof(Climbable), nameof(Climbable.GetClosestClimbable))]
+static class Climbable_GetClosest_ActiveOnly {
+    static void Postfix(Vector2 playerPos, ref Climbable __result) {
+        if (!Net.IsRunning)
+            return;
+        if (__result == null || __result.gameObject.activeInHierarchy)
+            return;
+        Climbable best = null;
+        float bestSqr = float.MaxValue;
+        List<Climbable> all = Climbable.allClimbables;
+        if (all == null) {
+            __result = null;
+            return;
+        }
+        for (int i = 0; i < all.Count; i++) {
+            Climbable c = all[i];
+            if (c == null || !c.gameObject.activeInHierarchy)
+                continue;
+            float sqr = (playerPos - (Vector2)c.bounds.ClosestPoint(playerPos)).sqrMagnitude;
+            if (sqr < bestSqr) {
+                bestSqr = sqr;
+                best = c;
+            }
+        }
+        __result = best;
+    }
+}
+
+// host picks the elder's player. each time it commits a new move, a circle the size of
+// that move is checked for a closer player. last person it bit is harder to peel back onto.
+static class ElderAim {
+    static readonly Collider2D[] Hits = new Collider2D[48];
+    static readonly Dictionary<int, knetid> LastBite = new Dictionary<int, knetid>();
+    static int Mask = int.MinValue;
+
+    public static void NoteBite(SpiderHandler spider, Limb limb) {
+        if (spider == null || limb == null || limb.body == null)
+            return;
+        if (spider.GetComponent<ElderThornbackBehaviour>() == null)
+            return;
+        if (!limb.TryGetNetBody(out NetBody nb) || !nb.IsPlayer)
+            return;
+        LastBite[spider.GetInstanceID()] = nb.netId;
+    }
+
+    public static void Forget(SpiderHandler spider) {
+        if (spider != null)
+            LastBite.Remove(spider.GetInstanceID());
+    }
+
+    public static void AfterDecision(SpiderHandler spider, float moveBefore) {
+        if (!Net.IsRunning || !Net.IsServer)
+            return;
+        if (spider == null || spider.GetComponent<ElderThornbackBehaviour>() == null)
+            return;
+        // stock refills moveTime only on the step it chooses a new point.
+        if (moveBefore > Time.deltaTime || spider.moveTime <= moveBefore)
+            return;
+        Vector2 origin = spider.transform.position;
+        float radius = Vector2.Distance(origin, spider.target);
+        if (radius < 0.25f)
+            return;
+        if (Mask == int.MinValue)
+            Mask = LayerMask.GetMask("Body", "Limb");
+        int n = Physics2D.OverlapCircleNonAlloc(origin, radius, Hits, Mask);
+        NetBody best = null;
+        float bestSqr = radius * radius;
+        for (int i = 0; i < n; i++) {
+            Collider2D hit = Hits[i];
+            Hits[i] = null;
+            if (hit == null)
+                continue;
+            Limb limb = hit.GetComponent<Limb>();
+            Body body = limb != null ? limb.body : hit.GetComponent<Body>();
+            if (body == null || !body.alive)
+                continue;
+            if (!body.TryGetNetBody(out NetBody nb) || !nb.IsPlayer)
+                continue;
+            float sqr = ((Vector2)body.transform.position - origin).sqrMagnitude;
+            if (sqr < bestSqr) {
+                bestSqr = sqr;
+                best = nb;
+            }
+        }
+        if (best == null)
+            return;
+        bool recent = LastBite.TryGetValue(spider.GetInstanceID(), out knetid bitten) && bitten.Equals(best.netId);
+        float chance = recent ? 0.25f : 0.75f;
+        if (UnityEngine.Random.value < chance)
+            spider.target = best.body.transform.position;
+    }
+}
+
 [HarmonyPatch(typeof(SpiderHandler), "Update")]
 static class SpiderHandler_Update_ClientOff {
+    static readonly Dictionary<int, float> _threatAt = new Dictionary<int, float>();
+
+    static float _moveBefore;
+
     static bool Prefix(SpiderHandler __instance) {
+        _moveBefore = __instance != null ? __instance.moveTime : 0f;
         if (!Net.IsRunning || Net.IsServer) {
             return true;
         }
-        if (__instance is SpiderHandlerTBE || __instance.GetComponent<ElderThornbackBehaviour>() != null) {
+        // young thornbacks still pick a target on each machine. the elder's target is the host's.
+        if (__instance is SpiderHandlerTBE) {
             return true;
         }
+        if (__instance.GetComponent<ElderThornbackBehaviour>() != null) {
+            __instance.biteCooldown -= Time.deltaTime;
+            __instance.stunTime = Mathf.Max(__instance.stunTime - Time.deltaTime, 0f);
+            StepLegs(__instance);
+            if (__instance.TryGetComponent(out SyncInfoGameObjectTracker tracker) && tracker.syncInfo != null)
+                __instance.target = tracker.syncInfo.spider_target.Value;
+            return false;
+        }
+        // the rest of Update is the legs and the aggro. the cooldown still has to run
+        // or OnCollisionStay and the overlap bite both fire on every touch.
+        // the leg step has to run too. the body pose still arrives, and without this
+        // the feet stay where they were and drag behind the body.
+        __instance.biteCooldown -= Time.deltaTime;
+        __instance.stunTime = Mathf.Max(__instance.stunTime - Time.deltaTime, 0f);
+        StepLegs(__instance);
+        // host AI plays attackSounds locally. clients never heard small thornbacks.
+        TryClientThreatSound(__instance);
         return false;
+    }
+
+    static void TryClientThreatSound(SpiderHandler spider) {
+        if (spider == null || spider.attackSounds == null || spider.attackSounds.Count == 0)
+            return;
+        Body local = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+        if (local == null || !local.alive)
+            return;
+        float see = spider.seeDistance > 0.1f ? spider.seeDistance : 8f;
+        if (((Vector2)local.transform.position - (Vector2)spider.transform.position).sqrMagnitude > see * see)
+            return;
+        int id = spider.GetInstanceID();
+        float now = Time.unscaledTime;
+        if (_threatAt.TryGetValue(id, out float next) && now < next)
+            return;
+        _threatAt[id] = now + UnityEngine.Random.Range(1.2f, 2.4f);
+        Sound.Play(spider.attackSounds.PickRandom(), spider.transform.position);
+    }
+
+    static void Postfix(SpiderHandler __instance) {
+        if (!Net.IsRunning)
+            return;
+        ElderAim.AfterDecision(__instance, _moveBefore);
+    }
+
+    static void StepLegs(SpiderHandler spider) {
+        IKHandle[] legs = spider.legs;
+        Vector2[] targets = spider.targets;
+        if (legs == null || targets == null || legs.Length == 0)
+            return;
+        BuildingEntity build = spider.GetComponent<BuildingEntity>();
+        if ((build == null || !build.ignoreBodyOptimize) && !SharedMain.WorldInSimRange(spider.transform.position))
+            return;
+        spider.timeOffset -= Time.deltaTime;
+        int count = legs.Length < targets.Length ? legs.Length : targets.Length;
+        for (int i = 0; i < count; i++) {
+            IKHandle leg = legs[i];
+            if (leg == null)
+                continue;
+            float dist = Vector2.Distance(leg.transform.position, targets[i]);
+            float reach = leg.maxLength;
+            if ((spider.timeOffset <= 0f && dist > reach) || dist > reach * 1.4f) {
+                targets[i] = ((Vector2)leg.transform.position - targets[i]).normalized * reach + (Vector2)leg.transform.position;
+                spider.timeOffset = 0.17f;
+            }
+            leg.rootPos = leg.transform.position;
+            leg.targetPos = Vector2.Lerp(leg.targetPos, targets[i], Time.deltaTime * spider.legSpeed);
+        }
     }
 }
 
@@ -1706,6 +2484,7 @@ static class SpiderHandler_PlayThreatMusic_MultiplayerPatch {
 [HarmonyPatch(typeof(SpiderHandler), nameof(SpiderHandler.CheckForLimbDamage))]
 public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
     static bool Prefix(SpiderHandler __instance, ref Collision2D collision) {
+        _stockRan = false;
         if (!Net.IsRunning) {
             return true;
         }
@@ -1717,21 +2496,18 @@ public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
                     if (pb.body.conscious) {// if theyre unconscious, server will handle the damage
                         return false;
                     }
-                } else {
-                    if (Net.IsClient && pb.body.conscious && __instance.TryGetComponent<SyncInfoGameObjectTracker>(out var tracker)) { // client must tell the server if theyve been hit
-                        //OG: SpiderHandler.CheckForLimbDamage V5t4 
-                        if ((Vector2.Dot(((Vector2)collision.transform.position - collision.GetContact(0).point).normalized, __instance.transform.up) > __instance.minVectorDotToBite)) {
-
-                            if (log.verbose) Plugin.log.LogInfo($"DEV: SpiderJustBitMe {si} ");
-
-                            // so its guranteed that the body gets hit, tell the server about it
-                            Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_SpiderJustBitMeFuck, tracker.syncId, Util.GetLimbIndex(limb), false);
-
-                            pb.SetNetHealthSyncIgnoreTime();
-
-                            // and allow it to go through to bite his ass
-                        }
+                } else if (Net.IsClient && pb.body.conscious && __instance.TryGetComponent<SyncInfoGameObjectTracker>(out var tracker)) {
+                    // report the touch. the bite, and its sound, wait until the host agrees.
+                    if (__instance.biteCooldown <= 0f && __instance.stunTime <= 0f
+                        && Vector2.Dot(((Vector2)collision.transform.position - collision.GetContact(0).point).normalized, __instance.transform.up) > __instance.minVectorDotToBite) {
+                        if (log.verbose) Plugin.log.LogInfo($"DEV: SpiderJustBitMe {si} ");
+                        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_SpiderJustBitMeFuck, tracker.syncId, Util.GetLimbIndex(limb), false);
+                        float cool = __instance.biteCoolToSet;
+                        if (cool <= 0f)
+                            cool = 5f;
+                        __instance.biteCooldown = cool;
                     }
+                    return false;
                 }
 
                 pb.RollDamageRandom();
@@ -1740,25 +2516,43 @@ public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
             }
         }
 
+        _stockRan = true;
         return true;
+    }
+
+    static bool _stockRan;
+
+    static void Postfix(SpiderHandler __instance, Collision2D collision) {
+        if (!Net.IsRunning || !_stockRan || __instance == null || collision == null)
+            return;
+        Limb limb = Body.LimbFromObject(collision.gameObject, __instance.transform.position);
+        if (!limb || !(Vector2.Dot(((Vector2)collision.transform.position - collision.GetContact(0).point).normalized, __instance.transform.up) > __instance.minVectorDotToBite))
+            return;
+        ElderAim.NoteBite(__instance, limb);
     }
 
     //OG: SpiderHandler.CheckForLimbDamage V5t4
     public static void Spider_BiteDamage(SpiderHandler spider, Limb limb) {
         var spoodertracker = spider.GetOrAddComponent<TrackerSpiderHandler>();
 
-        if (limb.TryGetNetBody(out var nb)) {
+        // the overlap probe and the collision each send a message. the second one in the same
+        // touch used to apply another full venom dose because this never read the cooldown.
+        if (spider.biteCooldown > 0f)
+            return;
+
+        NetBody nb = null;
+        if (limb.TryGetNetBody(out nb)) {
             nb.RollDamageRandom();
             nb.OnDamageEvent(new BodyDamageEvent(spider.bld, nb, spider.biteMuscleDamage));
         }
 
-        if (spider is SpiderHandlerTBE) {
-            spider.biteCooldown = 5; // cuz biteCoolToSet is set to 0 on elders brah
-        } else {
-            spider.biteCooldown = spider.biteCoolToSet;
-        }
+        float cool = spider.biteCoolToSet;
+        if (spider is SpiderHandlerTBE || cool <= 0f)
+            cool = 5f; // elders ship with biteCoolToSet at 0
+        spider.biteCooldown = cool;
 
         limb.body.happiness -= spider.happinessLoss;
+        ElderAim.NoteBite(spider, limb);
         spider.target = (spider.transform.position - limb.transform.position).normalized * 15f + spider.transform.position;
         spider.moveTime = spider.retreatMoveTime;
         spider.DamageLimb(limb);
@@ -1770,14 +2564,14 @@ public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
         }
 
         if (Net.IsServer && nb != null && spoodertracker.tracker) {
-
+            Vector2 at = spider.transform.position;
+            Sound.Play(spider.biteSound, at);
             var writer = Net.CreateWriter(NetmsgId.CLIENT_SpiderAttackEffect);
             writer.Put(nb.netId);
             writer.Put(spoodertracker.tracker.syncId);
-            writer.Put(spider.transform.position);
+            writer.Put(at);
             writer.Put(spider.transform.eulerAngles.z);
-            Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.GetListOfClientIdsExceptThis(nb.netId));
-            // WRITER END;
+            Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
         }
 
     }
@@ -1796,6 +2590,7 @@ public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
             body.conscious && // assuming that theyre fighting the creature, else server will do the damage on their own
             limbid < body.limbs.Count() &&
             NetObjectRegistry.TryGetSyncInfo(spider_syncid, out var si) && si.IsSpider()
+            && ((Vector2)body.limbs[limbid].transform.position - (Vector2)si.spider.transform.position).sqrMagnitude < 6f * 6f
         ) {
 
             if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(plr.body.transform.position, $"S: SpiderJustBitMeFuck");
@@ -1835,8 +2630,8 @@ public static class SpiderHandler_CheckForLimbDamage_MultiplayerPatch {
 
             if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(plr.body.transform.position, $"C: SpiderAttackEffect");
 
-            //OG: SpiderHandler.CheckForLimbDamage V5t4
-            Sound.Play(spider.biteSound, spider.transform.position);
+            // the spot the host confirmed, not wherever the salad has walked since.
+            Sound.Play(spider.biteSound, pos);
             body.eyeScareTime = 5f;
             spider.PlayThreatMusic();
             if (spider.clawAnim) {
@@ -1886,6 +2681,13 @@ public class TrackerSpiderHandler : BaseComponentTracker<SpiderHandler> {
 
 
 internal class ScavMPBuildingSynchronizer : CasualtiesTogetherSingleton {
+
+    void Update() {
+        if (Net.IsRunning && Net.IsServer) {
+            ClimbableStream.Tick();
+            LadderStream.Tick();
+        }
+    }
 
 
     public static bool BuildingHasActivePhysics(BuildingEntity building) {
@@ -1995,8 +2797,12 @@ internal static class LayerBuildingStream {
         }
 
         BlueHeart[] hearts = UnityEngine.Object.FindObjectsOfType<BlueHeart>(true);
-        for (int i = 0; i < hearts.Length; i++)
+        for (int i = 0; i < hearts.Length; i++) {
+            // the placed heart, once. the drill pod appears the same way: worldgen, then this register.
+            // spawning a replacement after the cutscene destroy is what made the stab repeat.
+            WakePlaced(hearts[i]);
             Try(BuildingOf(hearts[i]), true);
+        }
     }
 
     internal static void NoteSpawned(BuildingEntity build) {
@@ -2019,8 +2825,10 @@ internal static class LayerBuildingStream {
             Try(build, false);
             return;
         }
-        if (build.GetComponent<BlueHeart>() != null || build.GetComponentInChildren<BlueHeart>(true) != null)
+        if (build.GetComponent<BlueHeart>() != null || build.GetComponentInChildren<BlueHeart>(true) != null) {
+            WakePlaced(build.GetComponentInChildren<BlueHeart>(true));
             Try(build, true);
+        }
     }
 
     // 实验室窄版炮塔嵌套在结构内且建筑 id 为空，若误标宽版 id 会导致客机加载错预制体
@@ -2035,6 +2843,17 @@ internal static class LayerBuildingStream {
             build.id = "ceilingturretslim";
         else if (string.IsNullOrEmpty(build.id))
             build.id = "ceilingturret";
+    }
+
+    static void WakePlaced(BlueHeart heart) {
+        if (heart == null)
+            return;
+        Transform node = heart.transform;
+        while (node != null) {
+            if (!node.gameObject.activeSelf)
+                node.gameObject.SetActive(true);
+            node = node.parent;
+        }
     }
 
     static BuildingEntity BuildingOf(Component part) {

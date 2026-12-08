@@ -148,38 +148,26 @@ namespace Together {
 
         // extended for multiplayer
         public static bool WorldInSimRange(Vector2 pos) {
-            // 仅房主/单机保留投掷物保活范围；客机按视距休眠，开启 CpuAdv 时直接交由 CullWorld 判定
-            if ((!Net.IsRunning || Net.IsServer) && SimKeep.Covers(pos)) {
-                return true;
-            }
-            if (Net.IsRunning && CullWorld.Covers(pos, true)) {
-                return true;
-            }
-            if (CpuAdvConfig.Enabled != null && CpuAdvConfig.Enabled.Value) {
-                return false;
-            }
-
-            bool stamped = false;
-            if (!KrokV5Optimization.FixSimRange.Range(pos, ref stamped)) {
-                return stamped;
-            }
-
-            bool inSimRange = false;
-            Vector2Int blockpos = WorldGeneration.world.WorldToBlockPos(pos);
-            TilemapRenderer renderer = WorldGeneration.world.GetClosestChunkRenderer(blockpos);
-            if (renderer != null) {
-                inSimRange = renderer.enabled;
-            }
-
             if (!Net.IsRunning) {
-                return inSimRange;
+                if (WorldGeneration.world == null) {
+                    return false;
+                }
+                Vector2Int blockpos = WorldGeneration.world.WorldToBlockPos(pos);
+                TilemapRenderer renderer = WorldGeneration.world.GetClosestChunkRenderer(blockpos);
+                return renderer != null && renderer.enabled;
             }
-
-            if (Net.IsServer && !inSimRange) {
-                return SharedMain.PositionIsInSimulatedChunk_BlockPos(blockpos);
+            // 仅房主保留投掷物保活范围；客机按视距由 CullWorld 判定
+            if (Net.IsServer && SimKeep.Covers(pos)) {
+                return true;
             }
-
-            return inSimRange;
+            if (CullWorld.Covers(pos, true)) {
+                return true;
+            }
+            // 剔除矩形滞后于远离房主镜头的玩家；各玩家周边区块已盖章，须保持流体与加热器运行以防失温缺氧
+            if (Net.IsServer && WorldGeneration.world != null && WorldGeneration.world.worldExists) {
+                return PositionIsInSimulatedChunk(pos);
+            }
+            return false;
         }
 
         public static bool PositionIsInSimulatedChunk(Vector2 pos) {
@@ -256,6 +244,9 @@ namespace Together {
             ForceUpdatePlayerLists();
 
             _UpdatePlayerVisibleChunks();
+            if (LocalWorldIsGenerated) {
+                SimTrace.Beat();
+            }
 
             if (!Net.IsConnected) {
                 return;

@@ -18,7 +18,7 @@
 [![Casualties: Together](https://img.shields.io/badge/Casualties%3A%20Together%20Mod%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.gg/SA6H7mA6De)
 [![Target Planet](https://img.shields.io/badge/Official%20Casualties%3A%20Unknown%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.com/channels/955738554129063947/1470206122844618802)
 
-> **仓库说明**：本仓库跟进上游 [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together)（兼容 `v5.5.6` 线上通信协议），移除了对 `CUCoreLib` 与 `Skins` 模块的耦合依赖，集成多线程原生传输优化、量化同步、物品/医疗/武器同步、单机直通保护、Unicode 昵称与动态字体回退、简繁俄本地化补全等多项修复，并提供零 Secret 云端自动构建与发布。
+> **仓库说明**：本仓库跟进上游 [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together)（兼容 `v5.5.7` 线上通信协议），不内置 `Skins` 皮肤系统，也不强制依赖 `CUCoreLib`（双模 UI 降级：装有 `CUCoreLib` 时自动启用新版轮盘/档案/模式选择界面，未安装时无缝回退内置 IMGUI），集成新版 `LiteEntitySystem`（`ByteAngle`）、无头服务端、聊天物品链接、客户端医疗精简、单机直通保护、Unicode 昵称与动态字体回退、六语种（含韩语及外部语言文件）本地化补全等多项修复，并提供零 Secret 云端自动构建与发布。
 >
 > 支持上游原作者：[Buy Me A Coffee](https://buymeacoffee.com/casualtiestogether)
 
@@ -30,7 +30,7 @@
 
 - 游戏本体：[Casualties: Unknown](https://store.steampowered.com/app/4576510)（`v1.0.2`）
 - 模组加载器：[BepInEx 5.4.23.5 (win_x64)](https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip)
-- 联机模组包：前往本仓库 [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases) 下载 `CasualtiesTogether-v*.zip`（例如 `CasualtiesTogether-v5.5.6.zip`）
+- 联机模组包：前往本仓库 [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases) 下载 `CasualtiesTogether-v*.zip`（例如 `CasualtiesTogether-v5.5.7.zip`）
 
 ### 安装步骤
 
@@ -72,8 +72,8 @@ Casualties Unknown/
 
 | 文件名 | 用途说明 |
 | --- | --- |
-| `CasualtiesTogether-v<版本>.zip` | **标准完整包**（顶层 `BepInEx/plugins/Together/`，内含 Release 版 `CasualtiesMP.dll` 与 8 个运行时依赖库含 `TogetherSteamIo.dll`，共 9 个文件）。首次安装或从 `v5.5.5` 及更早版本升级时，请直接解压覆盖游戏根目录。 |
-| `CasualtiesMP.dll` | **Release 单文件 DLL**。已安装 `v5.5.6` 完整包与全部 8 个运行时依赖库时，可直接覆盖 `BepInEx/plugins/Together/CasualtiesMP.dll` 快速升级。 |
+| `CasualtiesTogether-v<版本>.zip` | **标准完整包**（顶层 `BepInEx/plugins/Together/`，内含 Release 版 `CasualtiesMP.dll` 与 8 个运行时依赖库含新版 `LiteEntitySystem.dll` 与 `TogetherSteamIo.dll`，共 9 个文件）。首次安装或从 `v5.5.6` 及更早版本升级时，请直接解压覆盖游戏根目录。 |
+| `CasualtiesMP.dll` | **Release 单文件 DLL**。已安装 `v5.5.7` 完整包与全部 8 个运行时依赖库时，可直接覆盖 `BepInEx/plugins/Together/CasualtiesMP.dll` 快速升级。 |
 | `CasualtiesTogether-v<版本>+debug.zip` | **Debug 调试完整包**。开启 `DEBUG`/`TESTING` 诊断日志，含全部 8 个运行时依赖库并附带便携式符号文件 `CasualtiesMP.pdb`（共 10 个文件），用于排查崩溃堆栈与同步异常。 |
 | `CasualtiesMP+debug.dll` | **Debug 单文件 DLL**。排查问题时可将其重命名为 `CasualtiesMP.dll` 替换至 `BepInEx/plugins/Together/`。 |
 | `v<版本>-nightly.<YYYYMMDD>` *(Pre-release)* | **每日定时构建（Nightly）**。当 `main` 分支距上次发版或上次每日构建有新提交时，GitHub Actions 会在每日固定时间自动打包发布预发布测试版。 |
@@ -84,10 +84,10 @@ Casualties Unknown/
 
 客机进房握手时，房主端默认开启 **`验证游戏哈希`（`Verify Game Hash`）** 开关，它会校验双方本地 `Assembly-CSharp.dll` 与 `CasualtiesMP.dll` 的二进制文件哈希是否完全相同：
 
-- 本仓库构建产物与上游原版 `v5.5.6` 保持相同的联机协议版本号（`1.0.2_MPv5.5.6`），网络数据包与规则布局完全兼容。
+- 本仓库构建产物与上游原版 `v5.5.7` 保持相同的联机协议版本号（`1.0.2_MPv5.5.7`），网络数据包与规则布局完全兼容。
 - 但由于本仓库补丁版、上游原版、`+debug` 调试版及各期 `nightly` 构建编译出的 `CasualtiesMP.dll` 二进制内容不同，文件哈希并不相同。
 - **同包联机**：若所有玩家安装的都是同一份发布包，保持默认的「验证游戏哈希」开启即可。
-- **跨构建互通联机**：若房间内混用了上游原版 `v5.5.6`、本仓库补丁版或 `+debug` 版，请房主在建房配置界面取消勾选 **`验证游戏哈希`（`Verify Game Hash`）**，即可避免出现「游戏文件哈希不匹配（Game file hashes do not match）」拒连提示。
+- **跨构建互通联机**：若房间内混用了上游原版 `v5.5.7`、本仓库补丁版或 `+debug` 版，请房主在建房配置界面取消勾选 **`验证游戏哈希`（`Verify Game Hash`）**，即可避免出现「游戏文件哈希不匹配（Game file hashes do not match）」拒连提示。
 
 ---
 
@@ -104,10 +104,11 @@ Casualties Unknown/
 - Steam 大厅列表、密码房、IPv4/IPv6 直连以及房主断线迁移（Host Transfer）
 - 根据角色语言能力与听力损伤实时失真的游戏内语音聊天和文字聊天
 - 鼠标中键标记位置（双击发送高亮警报）
-- 右键队友打开交互菜单：查看健康面板与包扎治疗、心肺复苏（CPR）、查看/拿取背包物品、喂食/使用物品、推开、搬运、投掷队友与背人叠罗汉
+- 右键队友打开交互菜单（支持双模 `CUCoreLib` 降级：装有 `CUCoreLib` 时启用轮盘/档案/信任与授权界面，未装时自动回退内置 IMGUI）：查看健康面板与包扎治疗、心肺复苏（CPR）、查看/拿取背包物品、喂食/使用物品、推开、搬运、投掷队友与背人叠罗汉
+- 聊天物品链接、全局封禁名单开关、韩语（`ko-KR`）及外部 JSON 语言文件加载、新版 `LiteEntitySystem`（`ByteAngle`）与客户端医疗精简同步
 - 靠近队友共享体温、减缓理智下滑；独自远离队伍时加快健康衰减
 - 死亡后进入旁观模式，支持在商人处招募复活或队友进入下一层后重生（开启 `Permadeath` 时禁用重生）
-- 支持进房芯片自选（`Unchipped`）、可选联机成就抑制、多线程原生传输（`TogetherSteamIo.dll`）与 `CpuAdv` 剔除优化、MP3 播放器外放音响及专用服务器模式（详见 `FOR-NERDS.txt`）
+- 支持进房芯片自选（`Unchipped`）、可选联机成就抑制、多线程原生传输（`TogetherSteamIo.dll`）与 `CpuAdv` 剔除优化、MP3 播放器外放音响及无头专用服务器启动器（详见 `FOR-NERDS.txt`）
 
 ### 控制台命令
 

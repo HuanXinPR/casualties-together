@@ -300,8 +300,8 @@ public static class PlayerCamera_Update_MultiplayerPatch {
                     }
                 }
 
-                // dune: K attempts bite on hovered player (consent skipped if they are unconscious)
-                if (Input.GetKeyDown(KeyCode.K)) {
+                // dune bite. consent is skipped when the target cannot answer.
+                if (Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.dunebite))) {
                     NetBody.TryDuneKeybindBite();
                 }
 
@@ -591,7 +591,8 @@ public static class PlayerCamera_SetTimeScale_MultiplayerPatch {
             }
 
             // together-sleep owns timescale; don't let DisableTimeManipulation snap it back to 1
-            bool lobbySleeping = ServerMain.CheckIfEveryoneIsSleeping() && !Multiplayer.rules.DisableSleep;
+            // CheckIfEveryoneIsSleeping already honors profile Sleep (Disabled sits out; Enabled opts in).
+            bool lobbySleeping = ServerMain.CheckIfEveryoneIsSleeping();
             if (lobbySleeping) {
                 num = ServerMain.SleepEnergySpeedMult;
             }
@@ -769,7 +770,7 @@ static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
                 if (!targetbody.IsBodyLocal() && targetbody.TryGetNetBody(out var nb)) {
                     __instance.radialOpen = false;
 
-                    if (UIInGame.interaction_menu_target_body == null) {
+                    if (UIInGame.interaction_menu_target_body == null && PlayerRadial.ClosedFrame != Time.frameCount) {
                         UIInGame.StartPlayerInteractionMenu(nb);
                     }
                 } else {
@@ -1038,6 +1039,7 @@ public static class PlayerCamera_HandleInput_MultiplayerPatch {
 
         return
             !Chat.CHAT_textbox_input_focused
+            && !ItemChat.LinkClickThisFrame // We don't use the item when ctrl-clicking it :)
             //&& !Con._DEV_FREECAM_CONTROL 
             ;
     }
@@ -1279,7 +1281,9 @@ static class PlayerCamera_ToggleTradeMenu_MultiplayerPatch {
         }
         log.l($"Recruiting {trader_si} -> to respawn {available_plr}");
 
-        available_plr.Server_RespawnCharacter(trader_si.transformPosition + Vector2.up * 1.5f, true);
+        Vector2 reviveAt = trader_si.transformPosition + Vector2.up * 1.5f;
+        NetBody.RevivePlace.Hold(available_plr, reviveAt);
+        available_plr.Server_RespawnCharacter(reviveAt, true);
 #if FULLGAME
         if (Multiplayer.rules.TraderReviveAsSpecies && trader_tracker.og != null) {
             int traderSpecies = CharacterSpawn.ClampChar(trader_tracker.og.character);
@@ -1299,6 +1303,8 @@ static class PlayerCamera_ToggleTradeMenu_MultiplayerPatch {
                     }
                 }
             }
+            // the species mesh is created at the layer entrance. hold the trader spot through Body.Start.
+            NetBody.RevivePlace.Hold(available_plr, reviveAt);
         }
 #endif
         for (int i = 0; i < Math.Min(trader_tracker.og.items.Count, RANDOM_ITEMS_TO_GIVE_AFTER_RESPAWN); i++) {

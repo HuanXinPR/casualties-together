@@ -672,9 +672,30 @@ static class Body_HandleGroundedState_ClientRemote {
         int mask = LayerMask.GetMask("Ground");
         RaycastHit2D floor = Physics2D.BoxCast(origin, size, 0f, Vector2.down, down, mask);
         bool hit = floor.collider != null;
+        // stock ground effects stay on the host. sleep still needs the surface this cast hit.
+        if (body.charType == 2 && body.bodyAffect != null && body.bodyAffect.wasWater) {
+            body.curSleep = Body.SleepQuality.Good;
+        } else if (hit && Util.IsWorldGenerated() && WorldGeneration.world != null) {
+            WorldGeneration world = WorldGeneration.world;
+            Vector2 below = floor.point + Vector2.down * 0.5f;
+            int block = Math.Max(world.GetBlock(below + Vector2.left * 0.5f), world.GetBlock(below + Vector2.right * 0.5f));
+            Body.SleepQuality quality = block == 0 ? Body.SleepQuality.Okay : world.GetBlockInfo((ushort)block).sleep;
+            body.curSleep = body.usingSleepingBag ? Body.BumpUpSleepQuality(quality) : quality;
+        }
         if (hit && !body.grounded && body.bodyAnimator != null)
             body.bodyAnimator.Play("Grounded");
         body.grounded = hit;
+        // stock used to stop this when the slide ended. this path skips that, so it stayed on and trailed from the torso.
+        ParticleSystem slide = body.wallSlideParticle;
+        if (slide != null) {
+            bool slideOn = !hit && body.rb != null && body.rb.velocity.y < -2f && (body.slidingLeft || body.slidingRight);
+            if (slideOn) {
+                if (!slide.isPlaying)
+                    slide.Play();
+            } else if (slide.isPlaying) {
+                slide.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+            }
+        }
         if (body.moveDir.x != 0f) {
             RaycastHit2D right = Physics2D.BoxCast(origin, col.size, 0f, Vector2.right, col.edgeRadius + 0.1f, mask);
             RaycastHit2D left = Physics2D.BoxCast(origin, col.size, 0f, Vector2.left, col.edgeRadius + 0.1f, mask);
@@ -691,14 +712,20 @@ static class Body_HandleGroundedState_ClientRemote {
 
 [HarmonyPatch(typeof(Body), nameof(Body.Update))]
 public static class Body_Update_MultiplayerPatch {
-    static void Prefix(Body __instance) {
-        if (!Net.IsRunning) return;
+    static bool Prefix(Body __instance) {
+        // a remote body outside this client's view is parked. the health packet writes the fields.
+        if (FarBody.Parked(__instance))
+            return false;
+        if (!Net.IsRunning) return true;
         SpeechCharContext.scope++;
         __instance.GetCoUtilsInstance().SelectForMPOverride();
+        return true;
     }
 
     static float lastgunangle = 0.0f;
     static void Postfix(Body __instance) {
+        if (FarBody.Parked(__instance))
+            return;
         if (Net.IsRunning && SpeechCharContext.scope > 0) {
             SpeechCharContext.scope--;
         }
@@ -930,8 +957,13 @@ public static class Body_Update_MultiplayerPatch {
 
 
 
-            // disable sleep 
-            if (Multiplayer.rules.DisableSleep) {
+            // disable sleep (profile Enabled opts out of the host DisableSleep force-wake)
+            bool sleepBlocked = Multiplayer.rules.DisableSleep;
+            if (sleepBlocked && body.TryGetNetBody(out NetBody sleepNb) && sleepNb.IsPlayer && sleepNb.plr != null
+                && ProfileConsent.SleepAllowed(sleepNb.plr)) {
+                sleepBlocked = false;
+            }
+            if (sleepBlocked) {
                 if (!body.isCriticallyDying) {
                     if (body.conscious) {
                         body.energy = Mathf.MoveTowards(body.energy, 100f, Time.deltaTime);
@@ -1082,8 +1114,8 @@ public static class Body_Start_MultiplayerPatch {
 
         }
 
-
-
+        if (pb != null)
+            NetBody.RevivePlace.ApplyIfPinned(pb);
 
     }
 }
@@ -1349,6 +1381,7 @@ public static class TutorialHandler_Update_MarkiplierPatch {
 
             server_sync_timer += Time.unscaledDeltaTime;
             if (server_sync_timer > 0.05f) {
+                server_sync_timer = 0f;
                 var writer = Net.CreateWriter(NetmsgId.CLIENT_Tutorial_GlobalState);
 
                 writer.Put((Vector2)__instance.handPos);

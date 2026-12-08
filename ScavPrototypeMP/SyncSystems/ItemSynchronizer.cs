@@ -219,7 +219,9 @@ public static class CustomItemBehaviour_Update_MultiplayerPatch {
                         if (__instance.transform.childCount > 0) {
                             Light2D beam = __instance.transform.GetChild(0).GetComponent<Light2D>();
                             if (beam is not null) {
-                                beam.intensity = held switch {
+                                // belt/trauma/hands only. backpack copies used to keep the beam on.
+                                bool allow = LightAllowedOnBody(item);
+                                beam.intensity = (!allow || held == 0) ? 0f : held switch {
                                     1 => 1f,
                                     2 => 0.5f,
                                     3 => (((int)(Time.time * 18f) % 2) == 0) ? 1f : 0f,
@@ -234,6 +236,24 @@ public static class CustomItemBehaviour_Update_MultiplayerPatch {
             }
         }
     }
+
+    // hands, belt, trauma rig. not backpack / pouch / closed containers.
+    static bool LightAllowedOnBody(Item item) {
+        if (item == null || item.transform.parent == null)
+            return true;
+        if (item.transform.parent.TryGetComponent(out InventorySlot slot) && slot.body != null) {
+            InventorySlot[] slots = slot.body.slots;
+            if (slots != null) {
+                for (int i = 0; i < slots.Length && i < 3; i++) {
+                    if (slot == slots[i])
+                        return true;
+                }
+            }
+        }
+        if (item.transform.parent.TryGetComponent(out Container box))
+            return BagSleep.WornShow(box);
+        return item.GetComponentInParent<Body>() == null;
+    }
 }
 
 
@@ -242,29 +262,16 @@ static class Item_Awake_MultiplayerPatch {
     static void Prefix(Item __instance) {
 
     }
+    static void Postfix(Item __instance) {
+        if (!Net.IsRunning) return;
+        __instance.AddComponent<ItemMP>();
+    }
 }
-
-
 
 [HarmonyPatch(typeof(Item), nameof(Item.Start))]
 static class Item_Start_MultiplayerPatch {
     static void Postfix(Item __instance) {
         if (!Net.IsRunning) return;
-
-        if (__instance.id == "campfire") {
-            __instance.GetOrAddComponent<HeaterMultiplayerRewrite>();
-        }
-
-        if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
-            var np = ScavPlayer.GetDistanceToNearestLivingPlayer(__instance.transform.position);
-
-            if (np.Item2 < 64f * 64f) {
-                NetObjectRegistry.NewGO(__instance.gameObject);
-            }
-        }
-        // craft parents the result first and registers it here, a frame later. the menu refresh during the craft ran before this id existed.
-        if (__instance != null)
-            CraftCommit.NoteCarriedSync(__instance);
     }
 }
 
@@ -298,11 +305,12 @@ public static class Item_Update_MultiplayerPatch {
                 box.ContainerBroke();
             return false;
         }
-        // the host still has a sliver. deleting the mesh here makes the next packet build it again.
+        // the host still has the entity. deleting the mesh here makes the next packet build it again.
+        // the host breaks it once the synced step reaches 0.01, which used to sit there forever.
         if (Net.IsClient && (__instance.Stats is not null) && __instance.Stats.destroyAtZeroCondition && (__instance.condition <= 0f) && NetObjectRegistry.IsRegistered(__instance.gameObject)) {
             return false;
         }
-        // 已持有或在背包内且无腐烂、不可沾湿的物品，原版 Update 其余逻辑仅做范围判定，联机下直接跳过
+        // 已持有或在背包内且无腐烂/无恢复（冰袋与引流管为负 rotSpeed，须继续跑 Update 与 BagSleep 衰减），不可沾湿时跳过原版范围判定
         if (Net.IsRunning && IdleCarried(__instance))
             return false;
         return true;
@@ -416,7 +424,7 @@ public static class Item_Update_MultiplayerPatch {
 
 }
 
-// 每帧每区块仅评估一次 WorldInSimRange，静止物品在模拟窗口未迁移前直接复用缓存结果（跨程序集 DMD 调用需 public）
+// 静止物品在移动超出一格或模拟窗口迁移前直接复用上次 WorldInSimRange 结果（跨程序集 DMD 调用必须为 public）
 public static class ItemSimRange {
     sealed class Slot {
         internal Item Item;
@@ -430,8 +438,6 @@ public static class ItemSimRange {
     }
 
     static readonly Dictionary<int, Slot> ByItem = new Dictionary<int, Slot>();
-    static readonly Dictionary<long, bool> ByChunk = new Dictionary<long, bool>();
-    static int _frame = -1;
 
     public static bool Query(Item item) {
         if (item == null)
@@ -439,26 +445,13 @@ public static class ItemSimRange {
         Vector2 pos = item.transform.position;
         Vector2Int chunk = ChunkStamp.ChunkOf(pos);
         int gen = BuildingEntity_Update_MultiplayerPatch.WindowGeneration;
-        bool cpu = CpuAdvConfig.Enabled != null && CpuAdvConfig.Enabled.Value;
-        int qx = cpu ? (int)Mathf.Floor(pos.x) : 0;
-        int qy = cpu ? (int)Mathf.Floor(pos.y) : 0;
+        int qx = (int)Mathf.Floor(pos.x);
+        int qy = (int)Mathf.Floor(pos.y);
         int id = item.GetInstanceID();
-        if (ByItem.TryGetValue(id, out Slot slot) && slot.Have && slot.Item == item && slot.Cx == chunk.x && slot.Cy == chunk.y && slot.Gen == gen && (!cpu || (slot.Qx == qx && slot.Qy == qy)))
+        if (ByItem.TryGetValue(id, out Slot slot) && slot.Have && slot.Item == item && slot.Cx == chunk.x && slot.Cy == chunk.y && slot.Gen == gen && slot.Qx == qx && slot.Qy == qy)
             return slot.In;
 
-        int frame = Time.frameCount;
-        if (_frame != frame) {
-            _frame = frame;
-            ByChunk.Clear();
-        }
-        long key = ChunkStamp.Pack(chunk);
-        bool inRange;
-        if (!cpu && ByChunk.TryGetValue(key, out inRange)) {
-        } else {
-            inRange = SharedMain.WorldInSimRange(pos);
-            if (!cpu)
-                ByChunk[key] = inRange;
-        }
+        bool inRange = SharedMain.WorldInSimRange(pos);
         if (slot == null || slot.Item != item) {
             slot = new Slot();
             ByItem[id] = slot;
@@ -506,6 +499,10 @@ static class TorchWet {
 
     public static bool InWetLiquid(Item item) {
         if (item == null || WorldGeneration.world == null || FluidManager.main == null)
+            return false;
+        // bag contents share the bag's world tile; stock does not soak them there.
+        Transform parent = item.transform.parent;
+        if (parent != null && parent.GetComponent<Container>() != null)
             return false;
         Vector2 p = item.transform.position;
         if (Mathf.Abs(p.x) >= WorldGeneration.world.halfWidth || Mathf.Abs(p.y) >= WorldGeneration.world.halfHeight)
@@ -580,6 +577,9 @@ static class WaterContainerItem_UpdateCondition_Clamp {
 
 [HarmonyPatch(typeof(Item), nameof(Item.HandleDecay))]
 static class Item_HandleDecay_MultiplayerPatch {
+    // BagSleep passes the seconds since the last rot. below zero means this frame's deltaTime.
+    internal static float Step = -1f;
+
     // copypasted code cuz patcher breaks it for some reason,  i only needed to add the bodygetteroverrider
     static bool Prefix(Item __instance) {
         if (!Net.IsRunning) {
@@ -592,6 +592,7 @@ static class Item_HandleDecay_MultiplayerPatch {
         if (__instance.Stats == null || __instance.Stats.rotSpeed == 0f)
             return false;
 
+        float dt = Step >= 0f ? Step : Time.deltaTime;
         float decMultiplier = __instance.decayMultiplier * (__instance.isWet ? 6f : 1f) * WorldGeneration.globalDecayRate;
         if ((__instance.Stats.decayInfo & (byte)ItemInfo.DecayType.NoDecayWithoutContainerItem) != 0 && __instance.cont.itemCount == 0) {
             decMultiplier *= 0f;
@@ -610,9 +611,9 @@ static class Item_HandleDecay_MultiplayerPatch {
 
         if ((__instance.Stats.decayInfo & (byte)ItemInfo.DecayType.BatteryDecay) != 0) {
             float mult = ((__instance.battery.preset == BatteryItem.BatteryPreset.Large) ? 3f : ((__instance.battery.preset == BatteryItem.BatteryPreset.Medium) ? 1f : 0.5f));
-            __instance.battery.DrainCharge(__instance.Stats.rotSpeed * 0.01f * mult * decMultiplier * Time.deltaTime);
+            __instance.battery.DrainCharge(__instance.Stats.rotSpeed * 0.01f * mult * decMultiplier * dt);
         } else {
-            __instance.condition -= __instance.Stats.rotSpeed * decMultiplier * Time.deltaTime * 0.01f;
+            __instance.condition -= __instance.Stats.rotSpeed * decMultiplier * dt * 0.01f;
         }
 
         __instance.condition = Mathf.Clamp01(__instance.condition);
@@ -736,6 +737,21 @@ public static class Item_SetupItems_Listener {
 
         // PATCH BODY useAction
 
+        // stock gives the hat and plushie to PlayerCamera.main, which on the host is the host.
+        if (Item.GlobalItems.TryGetValue("present", out ItemInfo presentInfo)) {
+            presentInfo.useAction = delegate (Body body, Item item) {
+                if ((Net.IsRunning && !Net.IsServer) || body == null || item == null)
+                    return;
+                item.condition = 0f;
+                GameObject hat = Utils.Create("holidayhat", item.transform.position, 0f);
+                GameObject plush = Utils.Create("plushie", item.transform.position, 0f);
+                if (hat != null)
+                    body.AutoPickUpItem(hat.GetComponent<Item>());
+                if (plush != null)
+                    body.AutoPickUpItem(plush.GetComponent<Item>());
+                Sound.Play("combine", item.transform.position);
+            };
+        }
 
         // patch the block placing to be better for multiplayer
 
@@ -826,6 +842,19 @@ public static class Item_SetupItems_Listener {
                 Util.PlayWorldSoundOnScreenIfInRange("flashlighttoggle", item.transform.position, 0.7f, 1);
             }
         };
+#if FULLGAME
+        ReplaceItemUseAction("nanotechscanner", (body, item, ogAction) => {
+            bool wasMerc = WorldGeneration.world != null && WorldGeneration.world.isMercRun;
+            ogAction(body, item);
+            if (!Net.IsRunning || !Net.IsServer)
+                return;
+            if (WorldGeneration.world == null || !WorldGeneration.world.isMercRun || wasMerc)
+                return;
+            PlayerCheckpoint.ApplyMercScarfRecipe();
+            PlayerCheckpoint.WriteRules(false);
+            FullgameWorldCompat.HostIsMercRun = true;
+        });
+#endif
         ReplaceItemUseAction("epda", (body, item, ogAction) => {
             if (body.IsBodyLocal()) {
                 ogAction(body, item);
@@ -914,12 +943,12 @@ public static class Item_SetupItems_Listener {
             Recipe recipe = Recipes.recipes[recipeindex];
             if (Net.IsRunning) {
                 if (Net.IsServer) {
-                    recipe.INT = 0;
+                    PlayerCheckpoint.NoteBlueprint(recipeindex);
                     string other = Locale.GetOther("learnedrecipe");
                     other = other.Replace("r1", Locale.GetItem(recipe.simpleName));
                     PlayerCamera.main.DoAlert(other);
 
-                    Multiplayer.Server_SendRelayMessageToClients((byte)NetmsgId.CLIENT_BlueprintThing, (knetid)recipeindex, true, false);
+                    PlayerCheckpoint.SendBlueprints(ServerMain.AllClientIdsExceptHost, true, recipeindex);
                 }
             } else {
                 recipe.INT = 0;
@@ -996,6 +1025,11 @@ public static class Item_SetupItems_Listener {
 
 
 
+        {
+            var aa = Resources.Load("plushie") as GameObject;
+            if (aa != null && aa.TryGetComponent(out PlushScript ps)) j.Prefix(ps);
+        }
+
         // FLUIDS:
 
         //no fluid patches are necessary anymore, empty section
@@ -1033,10 +1067,20 @@ public static class Item_SetupItems_Listener {
     [ClientReceiver((byte)NetmsgId.CLIENT_BlueprintThing)]
     static void ClientReceiver_BlueprintThing(knetid _, LiteNetLib.Utils.NetDataReader reader) {
 
-        reader.Get(out knetid recipeindex);
-
-        Recipe recipe = Recipes.recipes[(int)recipeindex];
-        recipe.INT = 0;
+        reader.Get(out ushort count);
+        for (int i = 0; i < count; i++) {
+            reader.Get(out ushort index);
+            PlayerCheckpoint.NoteBlueprint(index);
+        }
+        bool alert = !reader.EndOfData && reader.GetBool();
+        ushort alertIndex = 0;
+        if (alert && !reader.EndOfData)
+            reader.Get(out alertIndex);
+        if (!alert || Recipes.recipes == null || alertIndex >= Recipes.recipes.Count)
+            return;
+        Recipe recipe = Recipes.recipes[alertIndex];
+        if (recipe == null || PlayerCamera.main == null)
+            return;
         string other = Locale.GetOther("learnedrecipe");
         other = other.Replace("r1", Locale.GetItem(recipe.simpleName));
         PlayerCamera.main.DoAlert(other);
@@ -1982,12 +2026,33 @@ static class PlayerCamera_TryPerformWorldActions_MultiplayerPatch {
     }
 }
 
+public class ItemMP : MonoBehaviour {
 
+    public Item item { get; private set; }
 
+    void Awake() {
+        item = GetComponent<Item>();
+    }
 
+    void Start() {
+        if (!Net.IsRunning || item == null) return;
 
+        if (item.id == "campfire") {
+            item.GetOrAddComponent<HeaterMultiplayerRewrite>();
+        }
 
+        if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
+            var np = ScavPlayer.GetDistanceToNearestLivingPlayer(item.transform.position);
 
+            if (np.Item2 < 64f * 64f) {
+                NetObjectRegistry.NewGO(item.gameObject);
+            }
+        }
+        // craft parents the result first and registers it here, a frame later. the menu refresh during the craft ran before this id existed.
+        CraftCommit.NoteCarriedSync(item);
+    }
+
+}
 
 internal class ItemSync : CasualtiesTogetherSingleton {
 
@@ -2537,9 +2602,117 @@ internal class ItemSync : CasualtiesTogetherSingleton {
         return item.condition <= 0.0001f;
     }
 
+    static class DrawBloodConsent {
+        static readonly HashSet<ushort> Pending = new HashSet<ushort>();
+
+        [CTPostInit]
+        static void Init() {
+            ServerMain.ServerCustomCommandsDict["drawblood_ask"] = (plr, cmd, args) => {
+                if (args == null || args.Length < 4)
+                    return;
+                if (!ushort.TryParse(args[1], out ushort donorId) || !ScavPlayer.TryGetPlayerFromClientId(donorId, out ScavPlayer donor))
+                    return;
+                if (!ushort.TryParse(args[2], out ushort itemId) || !byte.TryParse(args[3], out byte limb))
+                    return;
+                Ask(plr, donor, itemId, limb);
+            };
+        }
+
+        internal static int LimbIndex(Limb limb) {
+            if (limb == null || limb.body == null || limb.body.limbs == null)
+                return -1;
+            return Array.IndexOf(limb.body.limbs, limb);
+        }
+
+        internal static void Request(ushort donorId, knetid itemId, byte limbIndex) {
+            LiteNetLib.Utils.NetDataWriter writer = Multiplayer.CreateNamedWriter("CustomCommand");
+            writer.Put("drawblood_ask " + donorId.ToString() + " " + itemId.id.ToString() + " " + limbIndex.ToString());
+            Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
+        }
+
+        internal static void Ask(ScavPlayer from, ScavPlayer target, knetid itemId, byte limbIndex) {
+            if (!Net.IsServer || from == null || target == null || from == target || from.netBody == null || target.netBody == null)
+                return;
+            if (!ProfileConsent.May(from, target, d => d.FeedBlood))
+                return;
+            if (!ProfileConsent.WantsPrompt(from, target, d => d.FeedBlood) || (target.body != null && NetBody.DuneBiteSessionCannotConsent(target.body))) {
+                Perform(from, target, itemId, limbIndex);
+                return;
+            }
+            ushort targetId = target.playerId.id;
+            if (!Pending.Add(targetId))
+                return;
+            ServerMain.PromptPlayer(target, "DRAW_BLOOD",
+                "<body:" + from.netBody.netId.ToString() + ">",
+                "<key:plrint_drawblood_ask>",
+                (answer) => {
+                    Pending.Remove(targetId);
+                    if (answer != 0) {
+                        from.Server_DoAlertSingle("<bodyc:" + target.netBody.netId.ToString() + "> <key:declined>.");
+                        return;
+                    }
+                    if (!ProfileConsent.May(from, target, d => d.FeedBlood))
+                        return;
+                    Perform(from, target, itemId, limbIndex);
+                    from.Server_DoAlertSingle("<bodyc:" + target.netBody.netId.ToString() + "> <key:accepted>.");
+                });
+        }
+
+        static void Perform(ScavPlayer from, ScavPlayer target, knetid itemId, byte limbIndex) {
+            if (target == null || target.body == null || target.body.limbs == null || limbIndex >= target.body.limbs.Length)
+                return;
+            if (!NetObjectRegistry.TryGetSyncInfo(itemId, out SyncInfo si) || si == null || si.item == null || si.IsDestroyed)
+                return;
+            Limb limb = target.body.limbs[limbIndex];
+            if (limb == null)
+                return;
+            WaterContainerItem wat = si.item.GetComponent<WaterContainerItem>();
+            Item_DrawBlood_MultiplayerPatch.Bypass = true;
+            try {
+                Item.DrawBlood(wat, limb, si.item);
+            } finally {
+                Item_DrawBlood_MultiplayerPatch.Bypass = false;
+            }
+        }
+    }
+
     // the draw already happened. publish the new blood and the donor's volume.
     [HarmonyPatch(typeof(Item), nameof(Item.DrawBlood))]
     static class Item_DrawBlood_MultiplayerPatch {
+        internal static bool Bypass;
+
+        static bool Prefix(WaterContainerItem wat, Limb limb, Item item) {
+            if (Bypass)
+                return true;
+            if (!Net.IsRunning || limb == null || limb.body == null)
+                return true;
+            Body donor = limb.body;
+            Body drawer = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+            if (drawer == null || drawer == donor)
+                return true;
+            if (!drawer.TryGetNetBody(out NetBody drawerNb) || !donor.TryGetNetBody(out NetBody donorNb))
+                return true;
+            if (drawerNb.plr == null || donorNb.plr == null || drawerNb.plr == donorNb.plr)
+                return true;
+            if (!ProfileConsent.May(drawerNb.plr, donorNb.plr, d => d.FeedBlood))
+                return false;
+            if (!ProfileConsent.WantsPrompt(drawerNb.plr, donorNb.plr, d => d.FeedBlood))
+                return true;
+            if (NetBody.DuneBiteSessionCannotConsent(donor))
+                return true;
+            Item bag = item != null ? item : (wat != null ? wat.GetComponent<Item>() : null);
+            if (!ItemSync.TryGetSyncInfo(bag, out SyncInfo si) || si == null)
+                return false;
+            int limbIndex = DrawBloodConsent.LimbIndex(limb);
+            if (limbIndex < 0)
+                return false;
+            if (Net.IsServer)
+                DrawBloodConsent.Ask(drawerNb.plr, donorNb.plr, si.syncId, (byte)limbIndex);
+            else
+                DrawBloodConsent.Request(donorNb.plr.playerId.id, si.syncId, (byte)limbIndex);
+            return false;
+        }
+
         static void Postfix(WaterContainerItem wat, Limb limb) {
             if (!Net.IsRunning || !Net.IsServer || wat == null) {
                 return;
@@ -2619,9 +2792,14 @@ internal class ItemSync : CasualtiesTogetherSingleton {
 
     internal static void SpentDestroy(Item item) {
         // 断线复位后 Net.Type 可能重置为 Host 但会话已停，必须先检查 Net.IsRunning 防止单机/退房残余世界误跑服务端销毁
-        if (!Net.IsRunning || !Net.IsServer || item == null || item.condition > 0f)
+        if (!Net.IsRunning || !Net.IsServer || item == null)
             return;
         if (item.Stats == null || !item.Stats.destroyAtZeroCondition)
+            return;
+        // the sync step is 0.01. a tool that had already reached 0 stayed on that last step and never broke.
+        if (item.id != "gravbag" && item.condition <= 0.0101f)
+            item.condition = 0f;
+        if (item.condition > 0f)
             return;
         // an empty battery grav bag still rots. one with a cell detonates in GravBagBoom.
         if (GravBagBoom.Armed(item, item.condition))
@@ -3490,6 +3668,42 @@ internal class ItemSync : CasualtiesTogetherSingleton {
     }
 
 
+    // stock ThrowItem only reads the active hand. point that hand at the named item, then throw.
+    // a tool that already left the slot is dropped from the body and given the same shove.
+    static void ThrowNamedItem(Body body, Item item, float force) {
+        if (body == null || item == null)
+            return;
+        if (body.slots != null) {
+            int n = body.slots.Length < 2 ? body.slots.Length : 2;
+            for (int i = 0; i < n; i++) {
+                if (body.GetItem(i) != item)
+                    continue;
+                body.handSlot = i;
+                body.ThrowItem(force);
+                return;
+            }
+        }
+        if (item.transform.parent != null) {
+            Limb limb = item.transform.parent.GetComponentInParent<Limb>();
+            if (limb != null && limb.body == body) {
+                if (item.GetComponent<Wearable>() != null)
+                    body.DropWearable(item);
+                else
+                    body.DropItem(item);
+            }
+        }
+        if (item.rb == null || item.transform.parent != null)
+            return;
+        Vector2 dir = (Vector2)body.targetLookPos - (Vector2)body.transform.position;
+        if (dir.sqrMagnitude < 0.0001f)
+            dir = body.isRight ? Vector2.right : Vector2.left;
+        else
+            dir.Normalize();
+        item.rb.simulated = true;
+        item.rb.velocity = dir * Mathf.Lerp(5f, 15f, force) + (body.rb != null ? body.rb.velocity * 0.5f : Vector2.zero);
+        SimKeep.Arm(item.gameObject);
+    }
+
     [ServerReceiver((byte)NetmsgId.SERVER_ThrowItem)]
     static void ServerReceiver__ThrowItem(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
 
@@ -3508,22 +3722,17 @@ internal class ItemSync : CasualtiesTogetherSingleton {
 
                 var person_is_host = Util.IsBodyLocal(body);
 
-                // assuming Throw will always be from handSlot
-                if (person_is_host || body.GetItem(body.handSlot) == isi.item) {
-                    force = Mathf.Clamp01(force);
+                force = Mathf.Clamp01(force);
+                // the hand slot can already have moved by the time this arrives. the thrown item is the one they named.
+                if (!person_is_host)
+                    ThrowNamedItem(body, isi.item, force);
+                isi.SetIgnoreTimeForRoundTrip(1);
 
-                    // in the hand is enough. a blank container note is byte 0, which also means not ready,
-                    // and that used to skip the drop while the thrower already let go locally.
-                    if (!person_is_host)
-                        body.ThrowItem(force);
+                if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(body.transform.position, $"S: ThrowItem {clientId} {isi} {force} ");
 
+                NetObjectRegistry.SafeNewGO(isi.go);
 
-                    if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(body.transform.position, $"S: ThrowItem {clientId} {isi} {force} ");
-
-                    NetObjectRegistry.SafeNewGO(isi.go);
-
-                    return;
-                }
+                return;
             }
             if (verbose) Plugin.log.LogWarning($"Server declines ThrowItem: {syncid} {isi}  {force} ");
         }

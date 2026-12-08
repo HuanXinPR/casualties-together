@@ -9,6 +9,17 @@ namespace Together;
 // folded in from tk2 - replaces the old Con telekinesis glue.
 
 static class Grab {
+    internal static bool Driving(GameObject go) {
+        if (go == null || !Con._DEV_TELEKINESIS)
+            return false;
+        GameObject target = Con._DEV_TELEKINESIS_OBJECT;
+        if (target == null)
+            return false;
+        if (target == go)
+            return true;
+        return target.transform.IsChildOf(go.transform);
+    }
+
     internal static bool TryRemote(GameObject go, out NetBody nb) {
         nb = null;
         if (go == null)
@@ -108,6 +119,8 @@ static class Grab {
         int ground = LayerMask.NameToLayer("Ground");
         if (ground >= 0 && Physics2D.GetIgnoreLayerCollision(go.layer, ground))
             go.layer = 0;
+        if (building != null)
+            BodyHold.Begin(go, building, keptOptimize);
         if (building != null)
             building.ignoreBodyOptimize = true;
         if (added)
@@ -486,6 +499,11 @@ static class KeepPhysicsPatch {
 // write the pose after physics, so clients get the hang instead of the pre-gravity position.
 [HarmonyPatch(typeof(Con), "LateUpdate")]
 static class RemindPatch {
+    // BodyTeleport every LateUpdate filled the victim's unreliable queue (same class of bug as the tutorial arm).
+    // SyncBody covers observers; player victims need a slow teleport drip because they skip ApplyDataToBody locally.
+    const float PlayerRemindSeconds = 0.1f;
+    static float _nextPlayerRemind;
+
     static void Postfix() {
         if (Con._DEV_MOVETOOL) {
             MoveTool.Present();
@@ -502,7 +520,15 @@ static class RemindPatch {
         }
         Transform heldTransform = null;
         if (Grab.TryRemote(go, out NetBody nb) && nb.body != null) {
-            nb.Server_RemindPlayersCurrentState(false);
+            if (nb.syncBody != null)
+                nb.syncBody.WriteBodyData();
+            if (nb.IsPlayer) {
+                float now = Time.unscaledTime;
+                if (now >= _nextPlayerRemind) {
+                    _nextPlayerRemind = now + PlayerRemindSeconds;
+                    nb.Server_RemindPlayersCurrentState(false);
+                }
+            }
             Limb held = Grab.HeldLimb(go, nb.body);
             if (held != null)
                 heldTransform = held.transform;
@@ -618,6 +644,7 @@ static class Loose {
     }
 
     internal static void Tick() {
+        CreatureHold.Settle();
         float dt = Time.fixedDeltaTime > 0.0001f ? Time.fixedDeltaTime : 0.02f;
         for (int i = loans.Count - 1; i >= 0; i--) {
             Loan loan = loans[i];
@@ -650,11 +677,11 @@ static class Loose {
             }
             if (loan.added) {
                 loan.go.layer = loan.layer;
-                if (loan.building != null)
-                    loan.building.ignoreBodyOptimize = loan.optimize;
                 if (rb != null)
                     Object.Destroy(rb);
-            }
+                BodyHold.End(loan.go, false);
+            } else
+                BodyHold.End(loan.go, true);
             loans.RemoveAt(i);
         }
     }
@@ -693,6 +720,7 @@ static class CreatureHold {
             return;
         Rigidbody2D body = held.GetComponent<Rigidbody2D>();
         float speed = body != null ? body.velocity.magnitude : 0f;
+        SpiderHandler letting = held;
         // a toss is a third of a second. a hard throw is a full second, long enough to hit and take the damage.
         if (speed >= TossSpeed) {
             float t = (speed - TossSpeed) / (FullStunSpeed - TossSpeed);
@@ -703,8 +731,22 @@ static class CreatureHold {
                 held.stunTime = stun;
             flung = held;
             flungUntil = Time.time + stun;
+            held = null;
+            return;
         }
         held = null;
+        BodyHold.End(letting.gameObject, true);
+    }
+
+    internal static void Settle() {
+        if (flung == null)
+            return;
+        if (Time.time <= flungUntil)
+            return;
+        SpiderHandler done = flung;
+        flung = null;
+        if (done != null)
+            BodyHold.End(done.gameObject, true);
     }
 
     internal static bool IsFlung(GameObject go) {
@@ -713,6 +755,64 @@ static class CreatureHold {
         Transform a = go.transform;
         Transform b = flung.transform;
         return a == b || a.IsChildOf(b) || b.IsChildOf(a);
+    }
+}
+
+// the flag from the grab. the first Begin keeps the value from before the beam, and End puts it back.
+static class BodyHold {
+    sealed class Hold {
+        internal BuildingEntity Building;
+        internal bool Optimize;
+    }
+
+    static readonly Dictionary<int, Hold> Live = new Dictionary<int, Hold>();
+
+    internal static void Begin(GameObject go, BuildingEntity building, bool optimize) {
+        if (go == null || building == null)
+            return;
+        int id = go.GetInstanceID();
+        if (Live.ContainsKey(id))
+            return;
+        Live[id] = new Hold { Building = building, Optimize = optimize };
+    }
+
+    internal static void End(GameObject go, bool writeBody) {
+        if (go == null || !Take(go, out Hold hold))
+            return;
+        if (hold.Building != null)
+            hold.Building.ignoreBodyOptimize = hold.Optimize;
+        GameObject target = hold.Building != null ? hold.Building.gameObject : go;
+        if (writeBody && !hold.Optimize)
+            BuildingEntity_Update_MultiplayerPatch.ReleaseThrown(target);
+        else
+            BuildingEntity_Update_MultiplayerPatch.KeepBodyExempt(target);
+    }
+
+    static bool Take(GameObject go, out Hold hold) {
+        hold = null;
+        if (go == null)
+            return false;
+        int id = go.GetInstanceID();
+        if (Live.TryGetValue(id, out hold)) {
+            Live.Remove(id);
+            return true;
+        }
+        int found = 0;
+        foreach (KeyValuePair<int, Hold> pair in Live) {
+            BuildingEntity building = pair.Value.Building;
+            if (building == null)
+                continue;
+            Transform at = building.transform;
+            if (at == go.transform || at.IsChildOf(go.transform) || go.transform.IsChildOf(at)) {
+                hold = pair.Value;
+                found = pair.Key;
+                break;
+            }
+        }
+        if (hold == null)
+            return false;
+        Live.Remove(found);
+        return true;
     }
 }
 

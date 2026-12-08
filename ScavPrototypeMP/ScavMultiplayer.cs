@@ -199,6 +199,9 @@ public partial struct MultiplayerGameRules : INetSerializeByMemcpy {
 
     public bool AmputateHealthyPlayers = true;
 
+    // 公开大厅默认拦截全局封禁名单中的玩家，房主可按需勾选放行
+    public bool AllowGloballyBannedPlayers = false;
+
     public float AdditionalBrainRegen = 1f;
     public float AdditionalHealthRegen = 1f; // DONE  // speed up for broken bones, dislocations and shit like that (but except skin and muscle on thorax+head)
     public float AdditionalHealthDecay = 1f; // DONE      // extra bleed and brain damage while the red circle is up and no one is close enough to help
@@ -483,6 +486,7 @@ public class Multiplayer : MonoBehaviour {
     public static bool SERVER_TOGGLE_CHECK_GAME_HASH = true;
     public static bool SERVER_TOGGLE_ENFORCE_MODLIST = false;
     public static bool SERVER_TOGGLE_SHOULD_HOST_DEDICATED = false;
+    public static bool SERVER_TOGGLE_HEADLESS = false;
 
     public static MultiplayerGameRules rules = new MultiplayerGameRules();
     public static readonly JsonPresetsSaver<MultiplayerGameRules> RulesSaver = new("mp_rule_presets.json");
@@ -707,7 +711,7 @@ public class Multiplayer : MonoBehaviour {
         if (string.IsNullOrEmpty(s)) {
             return string.Empty;
         }
-        return Regex.Replace(s, "[^a-zA-Z0-9_#$()+=\\- ]", "").TrimStart();
+        return Regex.Replace(s, "[^a-zA-Z0-9_#$()+=\\- !?,.:;]", "").TrimStart();
     }
 
     /// <summary>
@@ -1634,6 +1638,8 @@ S_LerpFactor: {_entityManager.LerpFactor}";
         GoBackToMainMenuIfImClientAndInGame();
 
         WorldMP.RunUnchippedLock.Clear();
+        WorldMP.AbortClientWorldgenWait = false;
+        ClientMain.DropStartAfterHostMenuUntil = 0f;
         Net.ShutdownReset();
     }
 
@@ -1641,6 +1647,8 @@ S_LerpFactor: {_entityManager.LerpFactor}";
         UIInGame.StopSpectatorMode();
 
         WorldMP.RunUnchippedLock.Clear();
+        WorldMP.AbortClientWorldgenWait = false;
+        ClientMain.DropStartAfterHostMenuUntil = 0f;
         Net.ShutdownReset();
     }
 
@@ -2123,7 +2131,8 @@ S_LerpFactor: {_entityManager.LerpFactor}";
 
 
             if (Net.IsDedicatedServer) {
-                UIInGame.StartSpectatorMode();
+                if (!Application.isBatchMode && PlayerCamera.main != null)
+                    UIInGame.StartSpectatorMode();
             } else {
                 // and add the player body tracker to local body!
                 var pb = PlayerCamera.main.body.GetOrAddComponent<NetBody>();
@@ -2284,6 +2293,8 @@ S_LerpFactor: {_entityManager.LerpFactor}";
     }
 
 
+    static int _ladderCustomMissLogs;
+
     [ClientReceiver((byte)NetmsgId.CustomMessage, false)]
     static void ClientReceiver__CustomMessage(knetid _, LiteNetLib.Utils.NetDataReader reader) {
         reader.Get(out uint hash);
@@ -2294,6 +2305,15 @@ S_LerpFactor: {_entityManager.LerpFactor}";
                 var s = new StackTrace(e, 0);
                 var messageStr = _ReceiversOriginalNames.GetValueSafe(hash) ?? hash.ToString();
                 log.error($"ClientCustomReceiver: \"{messageStr}\": {e.Message}\n{s}");
+            }
+        } else {
+            // 梯子同步缺失探针：若客户端未注册 together.ladder 仅限频告警 20 次便于定位
+            uint ladderHash = (uint)"together.ladder".StableHash();
+            if (hash == ladderHash && _ladderCustomMissLogs < 20) {
+                _ladderCustomMissLogs++;
+                Plugin.log.LogWarning("[ladder] client CustomMessage hash miss #" + _ladderCustomMissLogs
+                    + " hash=" + hash + " registered=" + _ClientReceivers.Count
+                    + " avail=" + reader.AvailableBytes);
             }
         }
     }

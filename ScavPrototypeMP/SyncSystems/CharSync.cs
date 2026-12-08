@@ -29,6 +29,8 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
 
     public Vector2_4byte_200 velocity;
 
+    public bool isRight;
+
 
     public void WritePiggyback(NetBody b) {
         is_piggyback = b.piggybacking_on != null;
@@ -38,6 +40,14 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
     }
     public bool IncludeRagData() {
         return !this.standing && !this.is_piggyback;
+    }
+
+    // a jump in place keeps standing and a zero move key. speed is what makes that the fast path.
+    // 1.5 is above idle drift and below a real step or hop.
+    internal static bool PoseFast(bool standing, Vector2 moveDir, Vector2 velocity) {
+        if (!standing || moveDir.sqrMagnitude >= 0.0001f)
+            return true;
+        return velocity.sqrMagnitude >= 1.5f * 1.5f;
     }
 
     public ClientToServer_NetBodySyncPacket(NetBody pb) {
@@ -59,6 +69,7 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         offHand = body.handSlot != 0;
 
         velocity = body.GetVelocity();
+        isRight = body.isRight;
 
         if (body.IsBodyLocal()) {
             if (Util.IsInWoundView() && !WoundView.view.body.IsBodyLocal()) {
@@ -77,9 +88,10 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         bool alreadyCarried = nb.piggybacking_on != null;
         // the crate hit already put them down. this packet was built while they were still standing.
         bool keepCrateRagdoll = this.standing && PlayerFallCrate.RecentlyHurt(body);
+        bool keepShove = this.standing && nb.ShovePoseHeld();
         {
             // a packet still in flight from the ground must not stand them up or clear the carry
-            if (!alreadyCarried && !keepCrateRagdoll) {
+            if (!alreadyCarried && !keepCrateRagdoll && !keepShove) {
                 if (this.standing) {
                     is_piggyback = false;
                     body.shock = 0; // ensure that he will not get ragdolled later imidietly
@@ -98,7 +110,7 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
 
 
         if (Net.IsClient) {
-            if (is_piggyback) {
+            if (is_piggyback && !FriendThrow.StaleCarry(nb)) {
                 if (NetBody.TryGetNetBodyFromId(piggyback, out var target_nb) && target_nb != nb) {
                     nb.StartPiggyback(target_nb, false, true);
                 }
@@ -109,21 +121,22 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
                 nb.StopPiggyback();
             }
         } else {
-            if ((nb.piggybacking_on != null) != is_piggyback) {
-                if (nb.piggybacking_on != null) {
-                    // the carried client keeps reporting the ground spot until the pickup arrives.
-                    // interact range is 9 and the server accepts up to 1.75x that, so 5 was inside a normal pickup.
-                    bool fresh = Time.unscaledTime - nb.piggybackStartedUnscaled < 2f;
-                    if (!is_piggyback && !fresh && !KM.DistanceCheck(this.pos, nb.piggybacking_on.pos, 18f)) {
-                        if (log.verbose) log.warn($"{nb} is piggybacking but pos is too far, missed unpiggyback request?");// it does happen
-                        nb.StopPiggyback();
-                    }
+            if (nb.piggybacking_on != null && !is_piggyback) {
+                // a pickup's ground packet still says they are off. after that, being on the back is not a reason to stay.
+                bool fresh = Time.unscaledTime - nb.piggybackStartedUnscaled < 2f;
+                if (!fresh) {
+                    nb.StopPiggyback();
                 }
+            }
+            // the carrier's own packet says they are down. a stack used to ignore that and keep the next person glued.
+            if (!standing && !is_piggyback && nb.carrying_person != null) {
+                nb.carrying_person.StopPiggyback();
             }
             WritePiggyback(nb);
         }
 
-        if (nb.piggybacking_on == null && !keepCrateRagdoll) {
+        if (nb.piggybacking_on == null && !keepCrateRagdoll && !keepShove) {
+            // every packet places the body, then the velocity below carries it until the next one.
             nb.SetBodyPosition(this.pos);
 
             if (body.IsBodyLocal() && body.alive) {
@@ -135,7 +148,10 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
             }
         }
 
-        body.targetLookPos = this.targetLookPos;
+        // a player's aim comes from BasePlayer.LookPos. this packet is older and was stepping on it.
+        if (nb.plr == null || nb.plr.BasePlayer == null)
+            body.targetLookPos = this.targetLookPos;
+        body.ApplyReplicatedFacing(isRight);
         body.crouching = this.crouching;
         // 服务端若刚收到可靠的 SwitchHands RPC，忽略早于该切换 Tick 的旧常规移动快照，避免主副手短暂回弹
         if (!nb.handSwitched || LiteEntitySystem.Utils.SequenceDiff(Tick, nb.handSwitchTick) > 0) {
@@ -151,46 +167,121 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
 
         // setVelocity writes every limb. doing that while carried cancels the ragdoll flop and yanks them off the chest.
         // a standing packet's velocity is ~0 and would cancel the fall that just ragdolled them.
-        if (nb.piggybacking_on == null && !keepCrateRagdoll) {
+        if (nb.piggybacking_on == null && !keepCrateRagdoll && !keepShove) {
             if (body.standing) {
+                RemoteLean.Note(body, targetvel);
                 body.rb.velocity = targetvel;
             } else {
                 body.SetVelocity(targetvel);
             }
         }
 
-        // fix the randomass jitter when on a rope
-        if (body.currentClimbable != null && !body.grounded) {
-            var gi = body.currentClimbable.GetGrabInfo(body.transform.position);
-            if (gi.distanceToPlayer < 1) {
-                var gggggggggggggggggggggg = targetvel.y * 0.1f;
-                var neeeeeeeeeeeee = body.climbableProgress + gggggggggggggggggggggg;
-                // idk why im doing this, i thought i could maybe make the rope jitter less noticable but idk if everything here is necessary 
-                if (neeeeeeeeeeeee >= body.currentClimbable.totalLength) {
-                    body.climbableProgress = body.currentClimbable.totalLength - 0.0001f;
-                    body.climbVelocity = 0f;
-                } else if (neeeeeeeeeeeee <= 0f) {
-                    body.climbVelocity = 0f;
-                } else {
-                    body.climbVelocity = targetvel.y;
-                    body.climbableProgress = Mathf.Clamp01(gi.pathDistance);
-                }
-            } else if (gi.distanceToPlayer > 2) {
-                body.StopClimbing();
-            }
-        }
+        ClimbPose.MatchRemote(body, targetvel.y);
 
         if (!body.IsBodyLocal() && body.sleeping && body.moveDir != Vector2.zero) { // if theyre sleeping and moving, they probably woke up
             body.sleeping = false;
         }
 
 
-        if (Net.IsServer) {
+        if (Net.IsServer && !keepShove) {
             nb.syncBody.WriteBodyData();
         }
 
     }
 
+}
+
+// pathDistance is a length along the rope, same units as totalLength. the climb clip reads climbVelocity.
+static class ClimbPose {
+    public static void MatchRemote(Body body, float velocityY) {
+        if (body == null || body.IsBodyLocal() || body.currentClimbable == null || body.grounded)
+            return;
+        ClimbableGrabInfo grab = body.currentClimbable.GetGrabInfo(body.transform.position);
+        if (grab.distanceToPlayer > 2f) {
+            body.StopClimbing();
+            return;
+        }
+        if (grab.distanceToPlayer >= 1f)
+            return;
+        float length = body.currentClimbable.totalLength;
+        float along = grab.pathDistance;
+        if (along >= length)
+            along = length - 0.0001f;
+        else if (along < 0f)
+            along = 0f;
+        body.climbableProgress = along;
+        float follow = 1f - Mathf.Exp(-10f * Time.deltaTime);
+        body.climbVelocity = Mathf.Lerp(body.climbVelocity, velocityY, follow);
+    }
+}
+
+// host lean is the small per-physics-step speed change, eased by fixedDeltaTime * 5.
+// a move packet is several of those steps, so the same change is spread across the gap
+// and run through that same ease. using the whole packet change as the lean target
+// pushed viewers to 150 degrees while the host stayed near 25.
+static class RemoteLean {
+    sealed class Sample {
+        public float PrevX;
+        public float CurrX;
+        public float Shown;
+        public float Dur;
+        public float At;
+        public bool On;
+    }
+
+    static readonly Dictionary<int, Sample> Map = new Dictionary<int, Sample>();
+
+    public static void Note(Body body, Vector2 packetVel) {
+        if (body == null || body.IsBodyLocal() || !body.standing)
+            return;
+        int id = body.GetInstanceID();
+        if (!Map.TryGetValue(id, out Sample s)) {
+            s = new Sample {
+                PrevX = packetVel.x,
+                CurrX = packetVel.x,
+                Shown = body.accelRot,
+                Dur = 0.035f,
+                At = Time.unscaledTime,
+                On = true,
+            };
+            Map[id] = s;
+            return;
+        }
+        if ((s.CurrX - packetVel.x) * (s.CurrX - packetVel.x) < 0.0004f)
+            return;
+        float gap = Time.unscaledTime - s.At;
+        s.PrevX = s.CurrX;
+        s.CurrX = packetVel.x;
+        s.Dur = Mathf.Clamp(gap, 0.02f, 0.12f);
+        s.At = Time.unscaledTime;
+        s.On = true;
+    }
+
+    public static void Step(Body body) {
+        if (body == null || !body.standing || body.IsBodyLocal())
+            return;
+        if (!Map.TryGetValue(body.GetInstanceID(), out Sample s) || !s.On)
+            return;
+        float leg = 6f - Mathf.Clamp01(body.legSpeedMult) * 5f;
+        float elapsed = Time.unscaledTime - s.At;
+        float dur = Mathf.Max(0.001f, s.Dur);
+        float u1 = Mathf.Clamp01(elapsed / dur);
+        float u0 = Mathf.Clamp01((elapsed - Time.fixedDeltaTime) / dur);
+        float vx0 = Mathf.Lerp(s.PrevX, s.CurrX, u0);
+        float vx1 = Mathf.Lerp(s.PrevX, s.CurrX, u1);
+        float target = (vx0 - vx1) * 15f * leg;
+        s.Shown = Mathf.Lerp(s.Shown, target, Time.fixedDeltaTime * 5f);
+        body.accelRot = s.Shown;
+    }
+}
+
+[HarmonyPatch(typeof(Body), "FixedUpdate")]
+static class Body_FixedUpdate_RemoteLean {
+    static void Postfix(Body __instance) {
+        if (!Net.IsRunning)
+            return;
+        RemoteLean.Step(__instance);
+    }
 }
 
 // 远端玩家清醒倒地时跳过原版 FixedUpdate（原版会旋转头部并施加 6000 爬行推力导致观测端肢体乱飞），仅保留重力与起身判定。

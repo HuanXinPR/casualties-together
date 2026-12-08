@@ -111,6 +111,9 @@ public static class FullgameWorldCompat {
             WorldGeneration.world.endlessLoops = endless;
             WorldGeneration.world.allowEarthquakes = allowQuakes;
         }
+        // stock sets specialKnown when loading a merc save. reconnect was clearing the scarf recipe.
+        if (merc)
+            PlayerCheckpoint.ApplyMercScarfRecipe();
         WorldMP.earthquake_enabled = allowQuakes;
 
         if (reader.EndOfData)
@@ -988,7 +991,7 @@ internal static class CeilingTurretHostSim {
             tr.Field("timeSinceShot").SetValue(0f);
             fired = true;
             if (lowerGun != null) {
-                Sound.Play("rifleshot", lowerGun.position, true, false, null, 1f, 1f, false, false);
+                Sound.Play("rifleshot", lowerGun.position, false, false, null, 1f, 1f, false, false);
                 TurretScript.Shoot(new FireInfo {
                     pos = lowerGun.position,
                     dir = -lowerGun.up,
@@ -1065,7 +1068,7 @@ internal static class CeilingTurretHostSim {
         if (shotDir.sqrMagnitude < 0.01f) {
             shotDir = Vector2.down;
         }
-        Sound.Play("rifleshot", shotPos, true, false);
+        Sound.Play("rifleshot", shotPos, false, false);
         if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11 && PlayerCamera.main != null) {
             PlayerCamera.main.threatMusicTime = 2f;
         }

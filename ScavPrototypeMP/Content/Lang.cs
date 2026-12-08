@@ -1,5 +1,6 @@
 using BepInEx.Configuration;
 using CasualtiesTogetherUtils;
+using HarmonyLib;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
@@ -7,18 +8,43 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Unity.VisualScripting;
+using UnityEngine;
+using UnityEngine.Events;
 
 namespace Together;
 
+[HarmonyPatch(typeof(Locale), nameof(Locale.LoadLanguage))]
+static class Locale_LoadLanguage_MultiplayerPatch {
+    static void Postfix() {
+        Lang.InternalLoadAllLocalePaths();
+        Lang.CacheLocale(null);
+    }
+}
+
+[HarmonyPatch(typeof(Locale), nameof(Locale.ChangeLanguage))]
+static class Locale_ChangeLanguage_MultiplayerPatch {
+    static bool Prefix() {
+        if (Util.IsInMainMenu() && !Net.IsRunning) {
+            return true;
+        }
+        Multiplayer.DoMultiplayerStatusMessageLog(Lang.Get("fail_ingame_or_connected"));
+        return false;
+    }
+}
+
 public static class Lang {
+    public static readonly UnityEvent OnRecache = new();
 
-    internal static Dictionary<string, string> EN = new Dictionary<string, string> {
-    };
+    static bool ShouldLoadLocaleFromFile = true;
 
-    internal static Dictionary<string, Dictionary<string, string>> dict = new Dictionary<string, Dictionary<string, string>> {
-        ["EN"] = EN,
-    };
+    internal static Dictionary<string, string> EN = null;
+
+    internal static Dictionary<string, Dictionary<string, string>> dict = new();
+
+    internal static string cachedLocaleName = "EN";
+    internal static Dictionary<string, string> cachedLocale = null; // If cache was unsuccessful it stays null
 
     static HashSet<string> failed = new();
 
@@ -72,6 +98,7 @@ public static class Lang {
             return;
         selectedLocale = locale;
         failed.Clear();
+        CacheLocale(selectedLocale);
     }
 
     internal static bool SaveSelectedLocale() {
@@ -88,12 +115,13 @@ public static class Lang {
     }
 
     internal static string GetEN(string key) {
-        if (EN.TryGetValue(key, out var value))
+        if (EN != null && EN.TryGetValue(key, out var value))
             return value;
         return null;
     }
 
-    internal const string LocalPrefixTag = "casualtiestogether_";
+    public const string LocalPrefixTag = "casualtiestogether_";
+    internal const string localePrefixTag = LocalPrefixTag;
     internal const string RussianLocaleKey = "ru-RU";
 
     private static string _ruCachedLocale;
@@ -156,6 +184,18 @@ public static class Lang {
         if (string.Equals(locale, RussianLocaleKey, StringComparison.OrdinalIgnoreCase) && dict.ContainsKey("RU")) {
             return "RU";
         }
+        // 前缀匹配（如游戏语言码为 "ko" / "es" 时自动映射至 "ko-KR" / "es-ES"）
+        string prefix = locale;
+        int dash = prefix.IndexOf('-');
+        if (dash > 1) {
+            prefix = prefix.Substring(0, dash);
+        }
+        foreach (string key in dict.Keys) {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && (key.Length == prefix.Length || key[prefix.Length] == '-')) {
+                return key;
+            }
+        }
         return locale;
     }
 
@@ -175,7 +215,11 @@ public static class Lang {
         var locale = CurrentLocale;
         var lookupLocale = ResolveLookupLocale(locale);
 
-        if (dict.TryGetValue(lookupLocale, out var lang))
+        if (cachedLocale != null && string.Equals(locale, cachedLocaleName, StringComparison.OrdinalIgnoreCase)) {
+            if (cachedLocale.TryGetValue(key, out result) && String.IsNullOrEmpty(result))
+                result = null;
+        }
+        if (result == null && dict.TryGetValue(lookupLocale, out var lang))
             if (lang.TryGetValue(key, out result) && String.IsNullOrEmpty(result))
                 result = null;
 
@@ -203,7 +247,7 @@ public static class Lang {
 
 
         if (result == null) {
-            if (EN.TryGetValue(key, out result) && !String.IsNullOrEmpty(result))
+            if (EN != null && EN.TryGetValue(key, out result) && !String.IsNullOrEmpty(result))
                 return result;
             if (!allow_null_result) {
                 result = "ERROR_NO_LOCALE_" + locale + "_" + nkey; 
@@ -435,56 +479,363 @@ public static class Lang {
         }
     }
 
-    static bool LoadedLocale = false;
-    internal static void InternalLoadLocale() {
-        if (LoadedLocale) return;
+    #region LOADING_LOCALES
 
+    public static string gameLocaleLocation => Path.Join(Application.dataPath, "Lang"); // OG: Locale.LoadLanguage V1.0.2
+    public static string modLocaleLocation {
+        get {
+            var dllPath = Assembly.GetExecutingAssembly().Location;
+            if (!String.IsNullOrWhiteSpace(dllPath)) {
+                return Path.Join(Path.GetDirectoryName(dllPath), "assets", "locale");
+            }
+            return null;
+        }
+    }
+
+    const string jsonExtension = ".json";
+    const string jsonGameExtension = ".json.together";
+
+    class LocaleSource {
+        public bool isFile;
+        public string path;
+        public string fullName;
+        public Dictionary<string, string> fullNameTranslated;
+        public string ReadAllText() {
+            if (path == null) throw new Exception("No path to load");
+            if (isFile) {
+                return File.ReadAllText(path);
+            }
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(path);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+    }
+
+    static Dictionary<string, LocaleSource> allEmbeddedLocalePaths = new(StringComparer.OrdinalIgnoreCase);
+    static Dictionary<string, LocaleSource> allFileLocalePaths = new(StringComparer.OrdinalIgnoreCase);
+
+    static LocaleSource GetLocaleSource(string locale, bool prioritizeEmbedded = false) {
+        var a = allFileLocalePaths;
+        var b = allEmbeddedLocalePaths;
+        if (prioritizeEmbedded) {
+            b = allFileLocalePaths;
+            a = allEmbeddedLocalePaths;
+        }
+        LocaleSource result;
+        if (a.TryGetValue(locale, out result)) {
+        } else if (b.TryGetValue(locale, out result)) {
+        }
+        return result;
+    }
+
+    static Dictionary<string, LocaleSource> GetLocaleSourcePaths(bool prioritizeEmbedded = false) {
+        var a = allFileLocalePaths;
+        var b = allEmbeddedLocalePaths;
+        if (prioritizeEmbedded) {
+            b = allFileLocalePaths;
+            a = allEmbeddedLocalePaths;
+        }
+        Dictionary<string, LocaleSource> result = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in b) {
+            result[item.Key] = item.Value;
+        }
+        foreach (var item in a) {
+            result[item.Key] = item.Value;
+        }
+        return result;
+    }
+
+    static Dictionary<string, string> DecodeJsonLocale(string jsonData) {
+        Dictionary<string, string> parsed = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in JsonConvert.DeserializeObject<Dictionary<string, string>>(jsonData)) {
+            parsed[a.Key.TrimStart(LocalPrefixTag)] = a.Value;
+        }
+        return parsed;
+    }
+
+    public static bool TryLoadLocaleFromFile(string localeName, out Dictionary<string, string> mplocale) {
+        if (ShouldLoadLocaleFromFile) {
+            try {
+                string path;
+                if (modLocaleLocation != null) {
+                    path = Path.Join(modLocaleLocation, localeName + jsonExtension);
+                    if (File.Exists(path)) {
+                        var jsonData = File.ReadAllText(path);
+                        mplocale = DecodeJsonLocale(jsonData);
+                        return true;
+                    }
+                }
+                path = Path.Join(gameLocaleLocation, localeName + jsonGameExtension);
+                if (File.Exists(path)) {
+                    var jsonData = File.ReadAllText(path);
+                    mplocale = DecodeJsonLocale(jsonData);
+                    return true;
+                }
+            } catch (Exception e) {
+                log.error(e);
+            }
+        }
+        mplocale = null;
+        return false;
+    }
+
+    public static bool TryLoadLocaleFromGame(out Dictionary<string, string> mplocale) {
+        if (Locale.currentLang != null && Locale.currentLang.other != null) {
+            mplocale = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in Locale.currentLang.other) {
+                if (item.Key.TryTrimStart(LocalPrefixTag, out var t)) {
+                    mplocale[t] = item.Value;
+                }
+            }
+            if (mplocale.Count == 0) {
+                mplocale = null;
+                return false;
+            }
+            return true;
+        }
+        mplocale = null;
+        return false;
+    }
+
+    public static Dictionary<string, string> CacheLocale(string localeName) {
+        if (String.IsNullOrEmpty(localeName)) {
+            localeName = String.IsNullOrEmpty(SelectedLocale) ? (Locale.currentLangName ?? "EN") : SelectedLocale;
+        }
+        cachedLocaleName = localeName;
+        cachedLocale = null;
+        failed.Clear();
+        var printableName = $"'{localeName}{jsonExtension}'";
         try {
+            // 先经过本地俄语自动识别映射（RU/西里尔 -> ru-RU），再按精确键或语言前缀回退查找
+            var realLocaleName = ResolveLookupLocale(localeName);
+            if (!allFileLocalePaths.ContainsKey(realLocaleName) && !allEmbeddedLocalePaths.ContainsKey(realLocaleName)) {
+                var first = realLocaleName;
+                if (first.Length > 2) {
+                    var index = first.IndexOf('-');
+                    if (index > 1) {
+                        first = first.Substring(0, index);
+                    }
+                }
+                bool matched = false;
+                foreach (var kv in allFileLocalePaths) {
+                    if (kv.Key.StartsWith(first, StringComparison.OrdinalIgnoreCase)) {
+                        realLocaleName = kv.Key;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    foreach (var kv in allEmbeddedLocalePaths) {
+                        if (kv.Key.StartsWith(first, StringComparison.OrdinalIgnoreCase)) {
+                            realLocaleName = kv.Key;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (localeName != realLocaleName) {
+                printableName = $"'{localeName}' -> '{realLocaleName}'";
+            }
+            LocaleSource assetFilePath = allFileLocalePaths.GetValueOrDefault(realLocaleName);
+            LocaleSource assetEmbeddedPath = allEmbeddedLocalePaths.GetValueOrDefault(realLocaleName);
+
+            {
+                Dictionary<string, string> localeFile = null;
+                Dictionary<string, string> localeEmbedded = null;
+
+                if (assetFilePath != null) {
+                    try {
+                        localeFile = DecodeJsonLocale(assetFilePath.ReadAllText());
+                    } catch (Exception e) {
+                        log.error($"Failed to load file locale: {printableName} - {e.ToString()}");
+                    }
+                }
+                if (assetEmbeddedPath != null) {
+                    try {
+                        localeEmbedded = DecodeJsonLocale(assetEmbeddedPath.ReadAllText());
+                    } catch (Exception e) {
+                        log.error($"Failed to load embedded locale: {printableName} - {e.ToString()}");
+                    }
+                }
+
+                int count;
+                if (localeEmbedded != null) {
+                    log.l($"Lang.CacheLocale: Loaded embedded locale: {printableName}");
+                    cachedLocale = localeEmbedded;
+                } else {
+                    cachedLocale = new(StringComparer.OrdinalIgnoreCase);
+                }
+                // 仅在未单独锁定模组语言时允许游戏本体 other 词条覆盖
+                if ((String.IsNullOrEmpty(SelectedLocale) || string.Equals(localeName, Locale.currentLangName, StringComparison.OrdinalIgnoreCase))
+                    && TryLoadLocaleFromGame(out var gameLocale)) {
+                    count = gameLocale.Count;
+                    foreach (var item in gameLocale) {
+                        cachedLocale[item.Key] = item.Value;
+                    }
+                    if (count > 0) {
+                        log.l($"Lang.CacheLocale: Loaded locale from game: {printableName} - {count} entries overriden.");
+                    }
+                }
+                // 独立外部语言文件优先级最高，同时刷新内存 dict 使 Lang.Get 立即生效
+                if (localeFile != null) {
+                    count = localeFile.Count;
+                    foreach (var item in localeFile) {
+                        cachedLocale[item.Key] = item.Value;
+                    }
+                    dict[realLocaleName] = new Dictionary<string, string>(cachedLocale, StringComparer.OrdinalIgnoreCase);
+                    if (count > 0) {
+                        log.l($"Lang.CacheLocale: Loaded file locale: {printableName} - {count} entries overriden.");
+                    }
+                }
+                if (cachedLocale.Count == 0) {
+                    log.warn($"Locale missing! {printableName}");
+                    cachedLocale = null;
+                }
+            }
+
+            LoadGamesetEntries(cachedLocale ?? EN);
+
+            Lang.OnRecache.Invoke();
+
+        } catch (Exception e) {
+            log.error($"Failed to load locale, critical: {printableName} - {e.ToString()}");
+        }
+        return cachedLocale;
+    }
+
+    internal static void LoadGamesetEntries(Dictionary<string, string> locale) {
+        if (locale == null) return;
+
+        // Make the local text for keybinds work
+        if (Locale.currentLang != null && Locale.currentLang.other != null) {
+            foreach (var keybind_label in locale.Where(x => x.Key.StartsWith("gameset_"))) {
+                var key = "gameset" + keybind_label.Key.TrimStart("gameset_");
+                Locale.currentLang.other[key] = keybind_label.Value;
+            }
+        }
+    }
+
+    internal static void InternalLoadAllLocalePaths() {
+        try {
+            if (allEmbeddedLocalePaths != null) {
+                allEmbeddedLocalePaths.Clear();
+            } else {
+                allEmbeddedLocalePaths = new(StringComparer.OrdinalIgnoreCase);
+            }
+            if (allFileLocalePaths != null) {
+                allFileLocalePaths.Clear();
+            } else {
+                allFileLocalePaths = new(StringComparer.OrdinalIgnoreCase);
+            }
+
             var prefix = CoopModAssets.AssetsPrefix + "locale.";
-            var postfix = ".json";
             var asm = Assembly.GetExecutingAssembly();
             var assetNames = asm.GetManifestResourceNames()
                                  .OrderBy(n => n)
                                  .ToList();
 
             foreach (var asset in assetNames) {
-                if (asset.TryTrimStart(prefix, out var trimmed) && trimmed.TryTrimEnd(postfix, out var localeName, true)) {
-                    try {
-                        using var stream = asm.GetManifestResourceStream(asset);
-                        using var reader = new StreamReader(stream); 
-                        var jsonData = reader.ReadToEnd();
+                if (asset.TryTrimStart(prefix, out var trimmed) && trimmed.TryTrimEnd(jsonExtension, out var localeName, true)) {
+                    allEmbeddedLocalePaths[localeName] = new LocaleSource {
+                        isFile = false,
+                        path = asset,
+                    };
+                }
+            }
 
-                        var parsed = JsonConvert.DeserializeObject<Dictionary<string, string>>(jsonData).ToDictionary(a => a.Key.TrimStart(LocalPrefixTag), b => b.Value);
+            ScanDirectoryForLocaleFiles(modLocaleLocation, jsonExtension);
+            ScanDirectoryForLocaleFiles(modLocaleLocation, jsonGameExtension);
+            ScanDirectoryForLocaleFiles(gameLocaleLocation, jsonGameExtension);
 
+        } catch (Exception e) { log.error("Lang.InternalLoadAllLocalePaths: " + e.ToString()); }
+    }
 
-                        Lang.dict[localeName] = parsed;
-                        if ((EN == null || EN.Count == 0) && localeName == "EN") {
-                            EN = parsed;
-                        }
+    static void ScanDirectoryForLocaleFiles(string directory, string extension) {
+        if (!String.IsNullOrEmpty(directory) && Directory.Exists(directory)) {
+            foreach (string path in Directory.EnumerateFiles(directory, "*" + extension)) {
+                var localeName = Path.GetFileName(path).TrimEnd(extension);
+                allFileLocalePaths[localeName] = new LocaleSource {
+                    isFile = true,
+                    path = path,
+                };
+            }
+        }
+    }
+
+    static bool LoadedLocale = false;
+    internal static void InternalLoadLocale() {
+        if (LoadedLocale) return;
+
+        try {
+            InternalLoadAllLocalePaths();
+
+            foreach (var asset in GetLocaleSourcePaths()) {
+                try {
+                    var localeName = asset.Key;
+                    var parsed = DecodeJsonLocale(asset.Value.ReadAllText());
+                    asset.Value.fullName = parsed.GetValueOrDefault("language_name");
+
+                    Lang.dict[asset.Key] = parsed;
+                    if ((EN == null || EN.Count == 0) && localeName == "EN") {
+                        EN = parsed;
+                    }
 
 #if !RELEASE
-                        Plugin.log.LogInfo($"Loaded locale: '{localeName}'");
-#endif       
-                    } catch (Exception e) {
-                        log.error($"Failed to load embedded locale: {trimmed} - {e.ToString()}");
-                    }
+                    Plugin.log.LogInfo($"Loaded locale: '{localeName}'");
+#endif
+                } catch (Exception e) {
+                    log.error($"Failed to load embedded locale: {asset} - {e.ToString()}");
                 }
             }
 
             availableLocales = null;
             LoadedLocale = true;
+            CacheLocale(null);
         } catch (Exception e) { log.error("Lang.InternalLoadLocale: " + e.ToString()); }
-
     }
 
+    #endregion // LOADING_LOCALES
 
-#if DEBUG
     [CTPostInit]
     static void RegisterDebugCommands() {
+#if DEBUG
         Con.RegisterCommandModern("testspooflang", "DEBUG MP - Spoof Locale.currentLangName", (split, comm) => {
             Locale.currentLangName = split[1];
             log.l("testspooflang", Locale.currentLangName);
         }, ("string", "Lang name", "EN", null));
-    }
 #endif
+
+        Con.RegisterCommand_LocalOnly(new Command("mpdumplocale", "MP - dump locale of multiplayer mod", (string[] splited) => {
+            var text = new StringBuilder("// KROKOSHA CO-OP MOD LOCALE DUMP:\n");
+
+            if (splited.Length > 1) {
+                var lang = splited[1];
+
+                text.AppendLine("\n// " + lang.ToSafeString());
+                var lan = new Language();
+                Dictionary<string, string> copy = new(Lang.dict[lang]);
+                foreach (var i in copy) {
+                    lan.other[(Lang.LocalPrefixTag + i.Key)] = i.Value;
+                }
+
+                text.Append(JsonConvert.SerializeObject(lan, Formatting.Indented));
+            } else {
+                foreach (var item in Lang.dict) {
+                    var lan = new Language();
+                    Dictionary<string, string> copy = new(item.Value);
+                    foreach (var i in copy) {
+                        lan.other[(Lang.LocalPrefixTag + i.Key)] = i.Value;
+                    }
+                    text.AppendLine("\n// " + item.Key);
+
+                    text.Append(JsonConvert.SerializeObject(lan, Formatting.Indented));
+                }
+            }
+
+            text.AppendLine("\n// END\n// COPY IT FROM LOG FILE INSTEAD OF CONSOLE BECAUSE IT CLEARS FORMATTING HERE");
+
+            log.l(text.ToString());
+        }, null));
+    }
 }

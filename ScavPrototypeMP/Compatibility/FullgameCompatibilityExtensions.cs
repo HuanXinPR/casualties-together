@@ -34,9 +34,30 @@ public static class BuildingEntityGetters {
     }
 
     public static void SetHealth(this BuildingEntity b, float value, bool checkDamage = true) {
+        // 宿主已越过死亡线后继续扣血只会在 CheckDamage 异常时把过量伤害拉得更负，仍需重入 CheckDamage 让 Finalizer 完成销毁
+        if (checkDamage && Net.IsRunning && !Net.IsClient) {
+            float cur = GetHealth(b);
+            SimTrace.Hp(b, cur, value, checkDamage);
+            if (cur < 0.5f && value < cur) {
+                InvokeCheckDamage(b);
+                return;
+            }
+        } else if (SimTrace.On && b != null && b.animal) {
+            SimTrace.Hp(b, GetHealth(b), value, checkDamage);
+        }
         _fieldHealth.SetValue(b, value);
-        if (checkDamage && _methodCheckDamage != null) {
-            _methodCheckDamage.Invoke(b, new object[0]);
+        if (checkDamage) {
+            InvokeCheckDamage(b);
+        }
+    }
+
+    static void InvokeCheckDamage(BuildingEntity b) {
+        if (_methodCheckDamage == null || b == null)
+            return;
+        try {
+            _methodCheckDamage.Invoke(b, System.Array.Empty<object>());
+        } catch (System.Reflection.TargetInvocationException) {
+            // CheckDamage 的 Finalizer 已在可行时完成销毁，不让反射异常打断受击路径
         }
     }
 

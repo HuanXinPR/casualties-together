@@ -155,11 +155,13 @@ namespace Together {
         public string friends_tooltip = null;// shown as a tooltip
         public string rules_as_string = null;
         public List<ulong> steamfriends = new();
-        // real RTT from browser ConnectP2P probe; -1 = not sampled / unknown
+        // browser RTT. -1 until a ping location estimate (or a probe) lands.
         public int pingMs = -1;
+        public string pingLoc;
 
         public bool IsJoinable() {
-            return !enforcemodlist_locked && !midjoin_lock_active && Multiplayer.FULL_VERSION_TAG == this.version;
+            bool returning = midjoin_lock_active && steam_lobby_info != null && LobbyHostTransfer.CanRejoinLobby(steam_lobby_info.lobby_steamID);
+            return !enforcemodlist_locked && (!midjoin_lock_active || returning) && Multiplayer.FULL_VERSION_TAG == this.version;
         }
 
         public bool HasPing => pingMs >= 0;
@@ -365,6 +367,7 @@ namespace Together {
             byte msgId = 0;
             try {
                 reader.Get(out msgId);
+                NetTrace.Recv(msgId, reader.AvailableBytes + 1);
                 if (SERVER_MESSAGE_HANDLERS.TryGetValue(msgId, out Multiplayer.HandleMessageDelegate func)) {
                     func(callerclientId, reader);
                 } else {
@@ -380,6 +383,7 @@ namespace Together {
             byte msgId = 0;
             try {
                 reader.Get(out msgId);
+                NetTrace.Recv(msgId, reader.AvailableBytes + 1);
                 if (Net.IsDedicatedServer) {
                     log.error($"SERVER: Net.InvokeClientMessage: msgId:{msgId} : UNEXPECTED LOOPBACK ON DEDICATED SERVER !!!!");
                     return;
@@ -401,7 +405,7 @@ namespace Together {
         }
 
         // tHIS DOES NOT CHECK THE BAN LIST  !!! BAN LIST IS CHECKED BY THE TRANSPORT, NEAR THIS VALIDATION
-        internal static bool ValidateNewClientHandshake(NetDataReader reader, bool should_validate_name, bool privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason) {
+        internal static bool ValidateNewClientHandshake(NetDataReader reader, bool should_validate_name, bool privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason, ulong steamId = 0) {
             reject_reason = "The server doesn't like you ig.";
             userInfo = new();
             userInfo.userName = "?????????????????????";
@@ -451,8 +455,11 @@ namespace Together {
 
                     string reject_reason2 = null;
                     if (!Multiplayer.AdditionalApprovalCheck(ref reader, userInfo.userName, ref reject_reason2)) {
-                        reject_reason = (reject_reason2);
-                        return false;
+                        // Only the normal midrun lock is waived for a transferred player, using the transport's authenticated Steam id.
+                        if (reject_reason2 != "<key:deny_game_in_progress>" || !LobbyHostTransfer.CanReturnAfterTransfer(steamId)) {
+                            reject_reason = (reject_reason2);
+                            return false;
+                        }
                     }
                 }
 
@@ -657,7 +664,7 @@ namespace Together {
                     ServerEntitySendRate,
                     ServerSendRate.EqualToFPS
                 );
-                // worldgen still queues one full baseline. after that, each diff is sent the tick it is built.
+                // players, grabs, and awake bodies in view go every tick. idle clutter waits three ticks out of four.
                 ServerEntityManager.ShouldSendEntityDiff = SendBudget.Allow;
                 ServerEntityManager.BeforeLogicTick = FixRejoinBaseline.BeforeTick;
 
@@ -686,8 +693,13 @@ namespace Together {
         public static ushort ServerTick = 0;
 
         internal static void DoUpdate() {
+            if (!log.verbose && LiteEntitySystem.DiffTrace.Enabled)
+                LiteEntitySystem.DiffTrace.Write(s => log.l(s));
+            LiteEntitySystem.DiffTrace.Enabled = log.verbose;
+            // OffMain.Send* only queues gzip work; without Drain the packets never hit Steam
+            // (character sync + health were silently dropped while Remind teleports still worked).
+            OffMain.Drain();
             try {
-                OffMain.Drain();
                 using (FindTheBugInator.Time(FindTheBugInator.Transport)) {
                     Transport?.Update();
                 }
@@ -716,6 +728,8 @@ namespace Together {
             } else if (Net.ClientEntityManager != null) {
                 ServerTick = Net.ClientEntityManager.ServerTick;
             }
+            OffMain.Drain();
+            NetTrace.Flush();
         }
 
         public static void Server_Kick(knetid clientId, string message) {
@@ -1091,6 +1105,14 @@ namespace Together {
 
         public static bool OnWantToConnect(string ipport_input, Net.NetType type) {
             Net.ShutdownReset();
+
+            if (type == Net.NetType.Client && OwnerPipe.IsJoinAddress(ipport_input)) {
+                if (OwnerPipe.BeginClient()) {
+                    Multiplayer.DoMultiplayerStatusMessageLog("Joined the local dedicated server.");
+                    return true;
+                }
+                return false;
+            }
 
             if (_DoOnWantToConnect(ipport_input, type)) {
                 Multiplayer.DoMultiplayerStatusMessageLog(string.Format(Lang.Get("net_started"), type.ToString()));

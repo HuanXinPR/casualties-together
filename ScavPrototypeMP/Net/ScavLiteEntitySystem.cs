@@ -35,6 +35,10 @@ namespace Together {
         }
 
         public void LogError(string log) {
+            // far-drop / rejoin leaves RPCs for ids the client already freed. expected noise.
+            if (log != null && log.StartsWith("Entity is null", StringComparison.Ordinal))
+                return;
+
             Logger.LogError(log);
 
             if (Together.log.con) {
@@ -656,9 +660,25 @@ namespace Together {
                 nb = plr.netBody;
                 return;
             }
-            // clients: rebuild when synced species disagrees (DestroyNPC skips local - use rebuild helper path via CreateNew when remote).
+            // DestroyNPC skips the local body, so a synced swap used to leave charType
+            // on Experiment and the wound panel kept the Exp skin folder.
+            if (plr != null && plr.IsLocal) {
+                if (plr.body == null && nb == null) {
+                    CreateCharacter();
+                }
+                CharacterSpawn.ClientRebuildLocalBodyIfNeeded(plr, this, chr);
+                nb = plr.netBody;
+                if (nb != null) {
+                    nb.syncBody = this;
+                }
+                return;
+            }
+            // clients: rebuild when synced species disagrees.
             if (nb != null && nb.body != null && nb.body.charType != chr && !nb.IsBodyLocal()) {
                 Together.log.warn($"[CharSelect] client recreate body id={Id} was={nb.body.charType} now={chr}");
+                Body oldBody = nb.body;
+                bool viewing = WoundView.view != null && WoundView.view.body == oldBody;
+                Vector2 keep = nb.pos;
                 NetBody.DestroyNPC(nb);
                 nb = null;
                 if (plr != null) {
@@ -668,6 +688,10 @@ namespace Together {
                 }
                 if (nb != null) {
                     nb.syncBody = this;
+                    NetBody.RevivePlace.PlaceOnce(nb, keep);
+                }
+                if (viewing && nb != null && nb.body != null) {
+                    PlayerCamera_ToggleWoundView_MultiplayerPatch.WoundView_SetTargetBody(nb.body);
                 }
             } else if (nb == null) {
                 CreateCharacter();
@@ -706,11 +730,18 @@ namespace Together {
             }
         }
         public static void ApplyBodyTeleportPacket(NetBody nb, BodyTeleportPacket data) {
-            if (data.IsPiggyback && FriendThrow.StaleCarry(nb))
+            if (data.IsPiggyback && FriendThrow.StaleCarry(nb)) {
                 return;
+            }
             log.devevent($"BodyTeleportPacket NB {nb}", data.Position);
 
-            if (data.RagdollTime <= 0) {
+            if (data.RagdollTime > 0) {
+                // 推搡击倒：先标记 Shove 姿态保持并转布娃娃，再写速度，防止已在途的站立快照把倒地覆盖回来
+                nb.HoldPoseForShove();
+                nb.body.shock = data.RagdollTime;
+                if (nb.body.standing)
+                    nb.body.Ragdoll();
+            } else if (!nb.ShovePoseHeld()) {
                 nb.body.ForceStand();
             }
 
@@ -719,7 +750,7 @@ namespace Together {
             nb.body.shock = data.RagdollTime;
 
             if (nb.body.standing) {
-                nb.body.ForceSwitchDir(data.IsRight);
+                nb.body.ApplyReplicatedFacing(data.IsRight);
             }
 
             if (data.IsPiggyback) {
@@ -736,13 +767,10 @@ namespace Together {
 
         private void OnVelocityUpdate() {
             if (Util.IsWorldGenerated() && CreateCharacter()) {
-                if (!nb.IsLocal) {
-                    Vector2 newVelocity = Vector2.Lerp(nb.body.GetVelocity(), _velocity.Value, 0.7f);
-                    if (nb.body.standing) {
-                        nb.body.rb.velocity = newVelocity;
-                    } else {
-                        //nb.body.SetVelocity(newVelocity); // Done by ragdoll sync 
-                    }
+                if (!nb.IsLocal && nb.body.standing && nb.body.rb != null && !nb.ShovePoseHeld()) {
+                    // 站立快照间隔期间延续最新速度并记录远端倾身，避免清零速度导致原地停顿后瞬移
+                    RemoteLean.Note(nb.body, _velocity.Value);
+                    nb.body.rb.velocity = _velocity.Value;
                 }
             }
         }
@@ -788,21 +816,57 @@ namespace Together {
             }
         }
 
+        // 静止态忽略小于 0.05 的位移抖动，与布娃娃肢体阈值一致
+        const float PoseStillSqr = 0.05f * 0.05f;
+        float _poseWriteAt;
+        bool _poseWasFast;
+        Vector2 _poseSent;
+        bool _poseSentHave;
+        Vector2 _poseShown;
+        bool _poseShownHave;
+
         internal void WriteBodyData() {
-            Vector2 p = nb.GetPosition();
-            _position.Value = p;
-            _velocity.Value = nb.rb.velocity;
+            Vector2 liveVel = nb.rb != null ? nb.rb.velocity : Vector2.zero;
+            bool fast = ClientToServer_NetBodySyncPacket.PoseFast(nb.body.standing, nb.body.moveDir, liveVel);
+            float now = Time.unscaledTime;
+            // 起步/起跳首帧立即发布，防止 100ms 静止节流延迟首步响应
+            if (now >= _poseWriteAt || (fast && !_poseWasFast)) {
+                Vector2 p = nb.GetPosition();
+                if (fast || !_poseSentHave || (p - _poseSent).sqrMagnitude > PoseStillSqr) {
+                    _position.Value = p;
+                    _poseSent = p;
+                    _poseSentHave = true;
+                }
+                _velocity.Value = liveVel;
+                _poseWriteAt = now + (fast ? 0.035f : 0.1f);
+            }
+            _poseWasFast = fast;
 
             if (nb.IsBodyLocal()) {
                 _moveDir.Value = (SByteScalarVec2)nb.moveDir;
             }
-            _targetLookPos.Value = nb.body.targetLookPos;
-            _isRight.Value = nb.body.isRight;
-            _crouching.Value = nb.body.crouching;
-            _offHand.Value = nb.body.handSlot != 0;
-            _standing.Value = nb.body.standing;
-            _bodyScale.Value = nb.body.transform.localScale;
-            _bodyRot.Value = nb.body.transform.eulerAngles.z;
+            // 朝向目标改由 BasePlayer.LookPos 统一同步，此处仅在状态真正变化时写入避免重复标脏
+            bool faceRight = nb.body.isRight;
+            if (_isRight.Value != faceRight)
+                _isRight.Value = faceRight;
+            bool crouch = nb.body.crouching;
+            if (_crouching.Value != crouch)
+                _crouching.Value = crouch;
+            bool offHand = nb.body.handSlot != 0;
+            if (_offHand.Value != offHand)
+                _offHand.Value = offHand;
+            bool standing = nb.body.standing;
+            if (_standing.Value != standing)
+                _standing.Value = standing;
+            Vector2 scale = nb.body.transform.localScale;
+            float sx = Mathf.Round(scale.x * 100f) * 0.01f;
+            float sy = Mathf.Round(scale.y * 100f) * 0.01f;
+            Vector2 sentScale = _bodyScale.Value;
+            if (sx != sentScale.x || sy != sentScale.y)
+                _bodyScale.Value = new Vector2(sx, sy);
+            float rot = nb.body.transform.eulerAngles.z;
+            if (Mathf.Abs(Mathf.DeltaAngle(_bodyRot.Value, rot)) >= 1f)
+                _bodyRot.Value = rot;
             _moveHeld.Value = MoveTool.Dragging(nb.body);
             // 仅在角色非站立（布娃娃倒地）且未被背负时写入 15 肢体 × 4 个 SyncGroup3 字段，省去站立态每 Tick 60 次跨层物理属性读取与标脏
             if (nb?.body != null && !nb.body.standing && !nb.IsPiggybacking()) {
@@ -826,14 +890,13 @@ namespace Together {
             if (body == null)
                 return;
             // far remote players only keep the root the shift arrow reads.
-            Vector2 at = _standing.Value ? _position.InterpolatedValue : _position.Value;
+            Vector2 at = _position.Value;
             if (FarBody.Hold(nb, at))
                 return;
 
             // facing comes from the flag. pinning the look onto the body line, then letting
             // SwitchDir read it, flipped a sit or lay clip every time the cursor sat behind the model.
             bool faceRight = _isRight.Value;
-            body.targetLookPos = _targetLookPos.Value;
             body.moveDir = (Vector2)_moveDir.Value;
             body.crouching = _crouching.Value;
             body.handSlot = _offHand.Value ? 1 : 0;
@@ -854,11 +917,24 @@ namespace Together {
                 }
 
                 if (Net.IsServer || SharedMain.PositionIsInSimulatedChunk(nb.position)) {
-                    if (nb.body.standing) {
-                        Vector2 interp = _position.InterpolatedValue;
-                        nb.SetBodyPosition(interp);
-                        EnemyMoveProbe.Note(this, EnemyMoveProbe.Interp, interp);
-                        body.ForceSwitchDir(faceRight);
+                    // 推搡倒地后忽略在途的站立态快照，防止短暂把倒地角色拉回站立
+                    bool holdShove = nb.ShovePoseHeld() && _standing.Value;
+                    if (holdShove) {
+                    } else if (nb.body.standing) {
+                        // 宿主侧权威模拟；客机仅在快照坐标变化时放置并保持报文速度，避免采样间隔间重力叠加
+                        if (!Net.IsServer) {
+                            Vector2 sample = _position.Value;
+                            Vector2 vel = _velocity.Value;
+                            if (!_poseShownHave || (_poseShown - sample).sqrMagnitude > 0.000001f) {
+                                nb.SetBodyPosition(sample);
+                                _poseShown = sample;
+                                _poseShownHave = true;
+                            }
+                            if (body.rb != null)
+                                body.rb.velocity = vel;
+                            EnemyMoveProbe.Note(this, EnemyMoveProbe.Interp, sample);
+                        }
+                        body.ApplyReplicatedFacing(faceRight);
                     } else {
                         if (!KM.DistanceCheck(body.transform.position, _position.Value, 10)) {
                             Vector2 raw = _position.Value;
@@ -878,7 +954,7 @@ namespace Together {
                         }
                     }
 
-                    {
+                    if (!holdShove) {
                         if (_standing.Value) {
                             body.shock = 0; // ensure that he will not get ragdolled later imidietly
                         } else {
@@ -894,25 +970,7 @@ namespace Together {
                         }
                     }
 
-                    // fix the randomass jitter when on a rope
-                    if (body.currentClimbable != null && !body.grounded) {
-                        ClimbableGrabInfo grabInfo = body.currentClimbable.GetGrabInfo(body.transform.position);
-                        if (grabInfo.distanceToPlayer < 1) {
-                            float predictedProgress = body.climbableProgress + (_velocity.Value.y * 0.1f);
-                            // idk why im doing this, i thought i could maybe make the rope jitter less noticable but idk if everything here is necessary 
-                            if (predictedProgress >= body.currentClimbable.totalLength) {
-                                body.climbableProgress = body.currentClimbable.totalLength - 0.0001f;
-                                body.climbVelocity = 0f;
-                            } else if (predictedProgress <= 0f) {
-                                body.climbVelocity = 0f;
-                            } else {
-                                body.climbVelocity = _velocity.Value.y;
-                                body.climbableProgress = Mathf.Clamp01(grabInfo.pathDistance);
-                            }
-                        } else if (grabInfo.distanceToPlayer > 2) {
-                            body.StopClimbing();
-                        }
-                    }
+                    ClimbPose.MatchRemote(body, _velocity.Value.y);
 
                 } else {
                     Vector2 raw = _position.Value;
@@ -925,7 +983,7 @@ namespace Together {
             }
 
             // 仅客户端应用 SyncGroup3 布娃娃快照（宿主本身负责物理模拟），同时冻结根刚体并暂停 Animator 防止覆盖骨骼姿态
-            readingRagdollData = !Net.IsServer && IsSyncGroupEnabled(SyncGroup.SyncGroup3) && !nb.body.standing && !nb.IsPiggybacking();
+            readingRagdollData = !nb.ShovePoseHeld() && !Net.IsServer && IsSyncGroupEnabled(SyncGroup.SyncGroup3) && !nb.body.standing && !nb.IsPiggybacking();
             if (readingRagdollData) {
                 Rigidbody2D rootRb = body.rb;
                 if (rootRb != null && !rootRb.isKinematic) {
@@ -956,10 +1014,13 @@ namespace Together {
             if (sc.sqrMagnitude < 0.0001f)
                 return;
             Vector3 cur = nb.body.transform.localScale;
-            float x = sc.x;
-            // 服务端下发的朝向符号可能滞后于本地转身，清醒时保留本地 X 轴符号仅同步缩放幅度
-            if (nb.body.conscious && cur.x != 0f && x != 0f)
-                x = Mathf.Abs(x) * Mathf.Sign(cur.x);
+            float x = Mathf.Abs(sc.x);
+            // X 轴符号由朝向标志决定，缩放包仅同步宽度绝对值，防止滞后回声镜像翻转躯干
+            float sign = cur.x >= 0f ? 1f : -1f;
+            if (nb.body.standing)
+                sign = nb.body.isRight ? 1f : -1f;
+            if (x != 0f)
+                x *= sign;
             if (cur.x != x || cur.y != sc.y)
                 nb.body.transform.localScale = new Vector3(x, sc.y, cur.z);
         }
@@ -1049,7 +1110,7 @@ namespace Together {
         [SyncVarFlags(SyncFlags.Interpolated | SyncFlags.AlwaysRollback)]
         public SyncVar<Vector2_4byte_512> _position;
         [SyncVarFlags(SyncFlags.Interpolated)]
-        public SyncVar<FloatAngle> _rotation;
+        public SyncVar<ByteAngle> _rotation;
 
         public SyncVar<Vector2_4byte_200> _velocity;
 
@@ -1932,9 +1993,8 @@ namespace Together {
                 if (pos != _position.Value) {
                     return true;
                 }
-                FloatAngle rot = go.transform.rotation.eulerAngles.z;
-                rot.Normalize();
-                if (!rot.Equals(_rotation.Value)) {
+                ByteAngle rot = go.transform.rotation.eulerAngles.z;
+                if (rot.Step != _rotation.Value.Step) {
                     return true;
                 }
                 Vector2 scale = go.transform.localScale;
@@ -2018,10 +2078,8 @@ namespace Together {
                     {
                         _position.Value = go.transform.position;
 
-                        FloatAngle newRot = go.transform.rotation.eulerAngles.z;
-                        newRot.Normalize();
-                        newRot.Degrees = Mathf.Round(newRot.Degrees);
-                        bool rotWrote = _rotation.Value.Degrees != newRot.Degrees;
+                        ByteAngle newRot = go.transform.rotation.eulerAngles.z;
+                        bool rotWrote = _rotation.Value.Step != newRot.Step;
                         _rotation.Value = newRot;
                         SyncStep.Rot(rotWrote);
 
@@ -2038,6 +2096,7 @@ namespace Together {
                     _velocity.Value = rb.velocity;
                     angvel = rb.angularVelocity;
                     rb_dynamic.Value = rb.bodyType == RigidbodyType2D.Dynamic;
+                    SimTrace.NoteSend(this, rb);
 
                     itemLock.Value = _lockLive && _lock != null;
                 }
@@ -2123,7 +2182,9 @@ namespace Together {
 
             } else if (_buildLive && _build != null) {
                 BuildingEntity b = _build;
-                float stepped = SyncStep.StepBuilding(ref _conditionPeak, b.GetHealth());
+                // 生物/蜘蛛需精确血量，1% 步进量化会吞掉小额伤害变化
+                float health = b.GetHealth();
+                float stepped = b.animal ? health : SyncStep.StepBuilding(ref _conditionPeak, health);
                 bool condWrote = condition.Value != stepped;
                 condition.Value = stepped;
                 SyncStep.Cond(condWrote);
@@ -2453,6 +2514,20 @@ namespace Together {
             return Physics2D.Raycast(here, Vector2.down, 0.8f, _groundMask).collider == null;
         }
 
+        // 宿主坐标已离开模拟窗，留在客机视野内的敌对实体保持动态模拟，避免被拽回冻结坐标
+        bool HostLeftTheWindow(bool isRigid, Rigidbody2D rb) {
+            if (!Net.IsClient || Net.IsServer || !isRigid || rb == null || go == null)
+                return false;
+            if (go.GetComponent<Item>() != null || go.transform.parent != null)
+                return false;
+            if (go.GetComponent<SpiderHandler>() == null && go.GetComponent<GrabberPlant>() == null && !Keep.IsEnemy(go))
+                return false;
+            Vector2 here = go.transform.position;
+            if (!SharedMain.WorldInSimRange(here))
+                return false;
+            return !SharedMain.WorldInSimRange(_position.Value);
+        }
+
         // 水晶怪快照按 30 Hz 到达，客户端按实测收包间隔平滑插值渲染，消除高速突进时的跳帧阶梯感
         internal void ClientCrystalPose() {
             if (go == null || Net.IsServer)
@@ -2552,6 +2627,15 @@ namespace Together {
             }
 
             if (LocalOwnsLoose(isRigid, rb)) {
+                SimTrace.NoteApply(this, rb, currentPos, currentPos, "own", false);
+                return;
+            }
+            if (HostLeftTheWindow(isRigid, rb)) {
+                if (rb.bodyType != RigidbodyType2D.Dynamic)
+                    rb.bodyType = RigidbodyType2D.Dynamic;
+                if (!rb.simulated)
+                    rb.simulated = true;
+                SimTrace.NoteApply(this, rb, currentPos, currentPos, "left", false);
                 return;
             }
 
@@ -2569,9 +2653,12 @@ namespace Together {
 
                     {
                         RigidbodyType2D newRigidType = rb_dynamic.Value ? RigidbodyType2D.Dynamic : RigidbodyType2D.Static;
-                        if (rb.bodyType != newRigidType) {
+                        RigidbodyType2D wasRigidType = rb.bodyType;
+                        if (wasRigidType != newRigidType) {
                             rb.bodyType = newRigidType;
                         }
+                        if (newRigidType != RigidbodyType2D.Dynamic || wasRigidType != newRigidType)
+                            StalactiteFall.OnType(go, wasRigidType, newRigidType);
                         if (rb_dynamic.Value) {
                             if (itemLock.Value) {
                                 rb.GetOrAddComponent<ItemLock>();
@@ -2632,15 +2719,18 @@ namespace Together {
                 }
 
             }
+            bool pasted = false;
             if (relaxed_combat_sync || prevRelax) {
                 pos = Vector2.Lerp(currentPos, pos, 0.2f);
                 angle = Mathf.LerpAngle(currentAngle, angle, 0.2f);
             } else if (isRigid && rb.bodyType == RigidbodyType2D.Dynamic && rb.simulated) {
+                pasted = true;
                 rb.velocity = _velocity.Value;
                 // 角度已由平滑插值驱动，清空残留角速度避免物理积分把旋转拉偏
                 rb.angularVelocity = 0f;
             }
 
+            SimTrace.NoteApply(this, rb, currentPos, pos, pasted ? "vel" : "pos", pasted);
             EnemyMoveProbe.NoteObject(this, pos, currentPos, poseSnap);
             {
                 if (shouldApplyPos) {
@@ -2935,13 +3025,18 @@ namespace Together {
 
             {
                 if (item.TryGetComponent(out GunScript gun)) {
-                    // Issue #50：原版 GunScript.Update() 每帧对比 lastRacked 与 racked 判定拉栓/复位边沿；必须同步对齐以防客机凭空吐弹壳或私扣弹匣弹药
-                    gun.lastRacked = gun_racked;
+                    RoundInChamber prevChamber = gun.roundInChamber;
                     gun.racked = gun_racked;
                     gun.safe = gun_safe;
                     gun.hasMag = gun_hasMag;
                     gun.roundInChamber = gun_roundInChamber ? (gun_roundInChamber_is_casing ? RoundInChamber.Casing : RoundInChamber.Round) : RoundInChamber.None;
                     gun.roundsInMag = rounds;
+                    // Issue #50：原版 GunScript.Update() 对比 lastRacked 与 racked 判定拉栓边沿；必须同步对齐防止客机重放拉栓私扣弹药
+                    gun.lastRacked = gun.racked;
+                    gun.gasTime = -100f;
+                    Body holder = gun.GetComponentInParent<Body>();
+                    if ((holder == null || !holder.IsBodyLocal()) && prevChamber != RoundInChamber.None && gun.roundInChamber == RoundInChamber.None)
+                        GunScript_Fire_MultiplayerPatch.SpawnEjectedRound(gun, prevChamber);
                 } else if (item.TryGetComponent(out AmmoScript ammo)) {
                     ammo.rounds = rounds;
                 } else if (Net.IsClient && item.TryGetComponent(out NonDescriptCan nonDescCan)) {
@@ -3311,6 +3406,9 @@ namespace Together {
                 Move = (SByteScalarVec2)nb.body.moveDir;
             }
             LookPos = Util.GetCursorWorldPos(); // on server limit it to 50x30 from the body
+            // 打开他人伤情面板时光标在 UI 面板上，将注视点锁定至患者位置
+            if (Util.IsInWoundView() && WoundView.view != null && WoundView.view.body != null && !WoundView.view.body.IsBodyLocal())
+                LookPos = WoundView.view.body.transform.position;
 
             CameraPos = ((Vector2)Camera.main.transform.position);
 
@@ -3330,7 +3428,11 @@ namespace Together {
             IsChatFocused = Chat.CHAT_textbox_input_focused;
             IsInCraftingMenu = Util.IsInCraftingMenu();
             IsInTradingMenu = Util.IsInTradingMenu();
-            IsInInventory = PlayerCamera.main != null && PlayerCamera.main.radialOpen;
+            // 除快捷轮盘外，打开背包或容器界面也计入背包态，以便远端显示背包图标
+            IsInInventory = PlayerCamera.main != null && (
+                PlayerCamera.main.radialOpen
+                || PlayerCamera.main.currentContainer != null
+                || (PlayerCamera.main.containerMenu != null && PlayerCamera.main.containerMenu.activeSelf));
             IsInPauseMenu = Util.IsInPauseMenu() || UIMainMenu.IsOpen();
 
             ButtonAttack = Input.GetKey(KeyBinds.GetBind("attack")) && !HeadpatSession.Open;
@@ -3408,9 +3510,7 @@ namespace Together {
 
         public void SetInput(BasePlayer plr) {
             plr.Move.Value = Move;
-            plr.LookPos.Value = LookPos;
-            plr.CameraPos.Value = CameraPos;
-            plr.CursorPos.Value = CursorPos;
+            plr.SetAim(LookPos, CameraPos, CursorPos);
             plr.IsInPauseMenu.Value = IsInPauseMenu;
             plr.IsInConsole.Value = IsInConsole;
             plr.IsWindowFocused.Value = IsWindowFocused;
@@ -3524,7 +3624,22 @@ namespace Together {
             player.IsInInventory = IsInInventory.Value;
             player.WoundviewTargetNetBodyId = WoundviewTargetNetBodyId.Value;
             player.DragItemId = DragItemId.Value;
+            if (player.body != null && !player.body.IsBodyLocal())
+                player.body.targetLookPos = Net.IsServer ? LookPos.Value : LookPos.InterpolatedValue;
 
+        }
+
+        // 镜头和光标坐标 10Hz 更新即可；LookPos 决定持枪与手电瞄准方向，每次输入立即更新
+        float _aimSendAt;
+
+        internal void SetAim(Vector2 look, Vector2_4byte_512 camera, ShortScalarVec2 cursor) {
+            LookPos.Value = look;
+            float now = Time.unscaledTime;
+            if (now < _aimSendAt)
+                return;
+            _aimSendAt = now + 0.1f;
+            CameraPos.Value = camera;
+            CursorPos.Value = cursor;
         }
 
 

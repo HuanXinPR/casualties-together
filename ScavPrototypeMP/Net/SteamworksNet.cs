@@ -449,6 +449,7 @@ namespace Together {
                 Together.log.error($"Fatally failed to initialize Steam: {e}");
                 return;
             }
+            log.LogInfo($"Steam loaded! Appid: {SteamUtils.GetAppID().m_AppId}");
             STEAM_APPID = SteamUtils.GetAppID().m_AppId;
 
 
@@ -757,6 +758,8 @@ namespace Together {
         public const string LOBBYDATAKEY_MODS = _LOBBYDATAKEYPREFIX + "MODS";
         public const string LOBBYDATAKEY_LANGUAGE = _LOBBYDATAKEYPREFIX + "LANGUAGE";
         public const string LOBBYDATAKEY_CONNECT_TIMEOUT = _LOBBYDATAKEYPREFIX + "CONNECTTIMEOUT";
+        public const string LOBBYDATAKEY_PINGLOC = _LOBBYDATAKEYPREFIX + "PINGLOC";
+        public const string LOBBYDATAKEY_PUBLIC = GlobalBanList.LobbyDataKeyPublic;
         static string GetMyModListAsString() {
             return String.Join(":", Multiplayer.GetModGUIDs().Select(x => x.Replace(":", "")));
         }
@@ -764,7 +767,8 @@ namespace Together {
         public static void Server_UpdateLobbyData() {
             Net.MyServerInfo.SetValues();
             CURRENT_LOBBY.locked = Net.MyServerInfo.haspassword;
-            if (KSteam.NumToLobbyType(UIMainMenu._STEAM_CHOSEN_LOBBYTYPE) != ELobbyType.k_ELobbyTypePublic) {
+            bool isPublic = KSteam.NumToLobbyType(UIMainMenu._STEAM_CHOSEN_LOBBYTYPE) == ELobbyType.k_ELobbyTypePublic;
+            if (!isPublic) {
                 CURRENT_LOBBY.locked = true;
             }
 
@@ -790,6 +794,10 @@ namespace Together {
             SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_LANGUAGE, Locale.currentLangName);
             SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_CONNECT_TIMEOUT, TransportSteamworks.LobbyTimeoutMs().ToString());
             SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_MODS, GetMyModListAsString());
+            SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_PUBLIC, isPublic ? "1" : "0");
+            string pingLoc = BrowserSteamPing.CaptureLocal();
+            if (!string.IsNullOrEmpty(pingLoc))
+                SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_PINGLOC, pingLoc);
 
             SteamMatchmaking.SetLobbyData(LobbyId, "bucket", bucket.ToString());
 
@@ -902,6 +910,8 @@ namespace Together {
                 l.cur_depth = int.Parse(DEPTH);
                 l.lang = lang;
                 l.pingMs = -1;
+                l.pingLoc = slobby.metadata.GetValueOrDefault(LOBBYDATAKEY_PINGLOC, null);
+                BrowserSteamPing.TryApply(l);
 
                 l.plr_living_count = int.Parse(LIVINGCOUNT);
                 l.plr_max = slobby.memberlimit;
@@ -1236,6 +1246,8 @@ namespace Together {
 
                 IS_IN_LOBBY = true;
 
+                if (Net.IsClient && GlobalBanList.TryLeaveIfBannedPublicHost())
+                    return;
 
 #if TESTING
                 Multiplayer.DoMultiplayerStatusMessageLog(string.Format(Lang.Get("steam_onlobbyenter_id"), LobbyId));
@@ -1299,6 +1311,8 @@ namespace Together {
             UpdateLobbyInfo(lobbyId, ref CURRENT_LOBBY);
             CURRENT_LOBBY.ownerID = ooo;
 
+            if (Net.IsClient)
+                GlobalBanList.TryLeaveIfBannedPublicHost();
         }
 
 
@@ -1352,6 +1366,10 @@ namespace Together {
                     } else {
                         if (tsteam.i_am_owner_of_this_lobby && BanList.IsBanned(pCallback.m_ulSteamIDUserChanged)) {
                             tsteam.KickMember((CSteamID)pCallback.m_ulSteamIDUserChanged, "<key:steam_banned>");
+                            tsteam.RemoveSteamUser(pCallback.m_ulSteamIDUserChanged);
+                        } else if (tsteam.i_am_owner_of_this_lobby && GlobalBanList.ShouldKickBannedJoiner()
+                            && KnownPersons.IsSteamUserBanned(pCallback.m_ulSteamIDUserChanged)) {
+                            tsteam.KickMember((CSteamID)pCallback.m_ulSteamIDUserChanged, GlobalBanList.KickReasonKey);
                             tsteam.RemoveSteamUser(pCallback.m_ulSteamIDUserChanged);
                         } else {
                             SteamFriends.RequestUserInformation((CSteamID)pCallback.m_ulSteamIDUserChanged, true);
@@ -2008,6 +2026,9 @@ namespace Together {
                 handle.Free();
             }
 
+            // 发送速率下限而非目标值：慢连接在探测前停留在此处，512 KB/s 会填满 1 MB 邮箱导致 2 秒排队
+            SetSteamInt(ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendRateMin, 256 * 1024);
+
         }
 
         public bool is_steamserver = false;
@@ -2275,7 +2296,6 @@ namespace Together {
         internal readonly Dictionary<ulong, SteamConnectionData> connectionMapping = new Dictionary<ulong, SteamConnectionData>();
         // one buffer for the life of the transport. A client used to allocate 65535 slots every frame.
         const int ClientPollCap = 256;
-        const int HostPollCap = 255;
 
         public byte hostLobbyBucket;
 
@@ -2311,6 +2331,8 @@ namespace Together {
             if (!is_steamserver) {
                 BrowserSteamPing.EnsureHostListen();
             }
+            if (Net.IsDedicatedServer)
+                OwnerPipe.Listen();
 
             log.l("[steam] listen role=host socket=" + listenSocket.m_HSteamListenSocket
                 + " ok=" + (listenSocket != HSteamListenSocket.Invalid ? 1 : 0)
@@ -2508,6 +2530,14 @@ namespace Together {
                 return false;
             }
 
+            if (lobbyType == ELobbyType.k_ELobbyTypePublic) {
+                if (!GlobalBanList.MayHostPublic(out string denyKey)) {
+                    Multiplayer.DoMultiplayerStatusMessageLog(Lang.Get(denyKey));
+                    Util.PlayUISound(PlayerCamera.UISoundType.Deny);
+                    return false;
+                }
+            }
+
             if (!Net.VerifyMyServerName()) {
                 if (!NsfwContentFilter.LastCreateWasRejected) {
                     Multiplayer.DoMultiplayerStatusMessageLog(Lang.Get("net_invalid_server_name"));
@@ -2589,6 +2619,7 @@ namespace Together {
 
             // callbacks are run by the singleton
 
+            OwnerPipe.Poll(this);
             EnsureIo();
             LogSendFails();
             UpdateTheIDDicts();
@@ -2757,7 +2788,9 @@ namespace Together {
             foreach (KeyValuePair<knetid, ScavPlayer> item in ScavPlayer.ClientIdToPlayerDict) {
                 SteamIDToNetPlayerDict[item.Value.SteamId] = item.Value;
                 SteamIDToClientIDDict[item.Value.SteamId] = item.Value.playerId;
-                item.Value.IsHost = item.Value.SteamId == KSteam.CURRENT_LOBBY.ownerID.m_SteamID;
+                // OwnerPipe 复用房主 SteamID 但仍作为独立客机接入，不可标为 IsHost 否则会漏发准备人数与开局包
+                item.Value.IsHost = !OwnerPipe.IsBound(item.Value.playerId)
+                    && item.Value.SteamId == KSteam.CURRENT_LOBBY.ownerID.m_SteamID;
             }
         }
         void _Update_PollMessages() {
@@ -2800,12 +2833,15 @@ namespace Together {
                 }
             }
 
-            bool validated = Net.ValidateNewClientHandshake(reader, false, privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason);
+            bool validated = Net.ValidateNewClientHandshake(reader, false, privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason, steamID);
             if (validated) {
                 if (KnownPersons.IsSteamUserPrivileged(steamID)) { // privileged users
                 } else if (BanList.IsBanned(steamID)) {
                     validated = false;
                     reject_reason = "Banned";
+                } else if (GlobalBanList.ShouldKickBannedJoiner() && KnownPersons.IsSteamUserBanned(steamID)) {
+                    validated = false;
+                    reject_reason = GlobalBanList.KickReasonKey;
                 }
             }
             if (!validated) {
@@ -3029,8 +3065,58 @@ namespace Together {
             }
             BrowserSteamPing.CloseHostListen();
         }
+        internal bool TryAcceptOwner(byte[] data) {
+            ulong steamId = KSteam.GetLocalUserSteamID().m_SteamID;
+            NetDataReader reader = new NetDataReader(data);
+            if (!Net.ValidateNewClientHandshake(reader, true, false, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject)) {
+                log.l("[owner] pipe rejected: " + reject);
+                return false;
+            }
+            string joined = userInfo.userName;
+            if (string.IsNullOrEmpty(joined) || joined == "EMPTY_STRING")
+                joined = steamId.ToString();
+            // 创建玩家时即发送准备界面包，须在 BindPlayer 前预武装管道接收
+            OwnerPipe.ArmNextSend();
+            BasePlayer playerEntity = BasePlayer.ServerCreatePlayer(joined, steamId, userInfo.color, false);
+            if (playerEntity == null || playerEntity.player == null) {
+                log.l("[owner] pipe player was not created");
+                return false;
+            }
+            SteamIDToNetPlayerDict[steamId] = playerEntity.player;
+            SteamIDToClientIDDict[steamId] = playerEntity.player.playerId;
+            OwnerPipe.BindPlayer(playerEntity.player.playerId);
+            playerEntity.player.IsHost = false;
+#if FULLGAME
+            CharacterSelectWait.SendGateTo(playerEntity.player);
+#endif
+            log.l("[owner] local player is " + playerEntity.player);
+            return true;
+        }
+
+        internal void DeliverOwner(byte[] data) {
+            ulong steamId = KSteam.GetLocalUserSteamID().m_SteamID;
+            if (!SteamIDToClientIDDict.TryGet(steamId, out knetid clientId))
+                return;
+            Net.InvokeServerMessage(clientId, new NetDataReader(data));
+        }
+
+        internal void DropOwnerPlayer() {
+            ulong steamId = KSteam.GetLocalUserSteamID().m_SteamID;
+            if (SteamIDToNetPlayerDict.TryGetValue(steamId, out ScavPlayer player) && player != null) {
+                try {
+                    UnityEngine.Object.DestroyImmediate(player.gameObject);
+                } catch (Exception e) {
+                    log.error(e);
+                }
+            }
+            SteamIDToNetPlayerDict.Remove(steamId);
+            SteamIDToClientIDDict.Remove(steamId);
+            log.l("[owner] local player left the pipe");
+        }
+
         internal void Shutdown(bool reset_net) {
 
+            OwnerPipe.Stop();
             CloseListenSocket();
 
             CloseP2PSessions();
@@ -3136,17 +3222,14 @@ namespace Together {
 
             //check if we have a mapped user for this ID
             if (connectionMapping.TryGetValue(steamID, out SteamConnectionData mappedconnection)) {
-                // Host gameplay traffic is released a few frames later. A full flush
-                // landed as one 256-message receive on the client.
-                // The jump relay is the only thing that clears a remote body's grounded flag.
-                // Clients skip HandleGroundedState for that body, so a relay that waits
-                // behind the position updates plays as a run while he is already in the air.
-                if (Net.IsServer && PaceThis(data)) {
+                // 仅对不可靠 LES 世界差分包做按玩家单快照排队，其余事件/可靠包立即发出避免被位置包阻塞
+                if (Net.IsServer && TryLesDiff(data, sendFlag, out _)) {
                     EnqueueHostPace(steamID, data, sendFlag);
-                    return;
+                } else {
+                    if (data.Length > 0)
+                        NetTrace.Sent(data[0], data.Length);
+                    SendThroughSteamSocket(mappedconnection.connection, data, sendFlag);
                 }
-
-                SendThroughSteamSocket(mappedconnection.connection, data, sendFlag);
             } else {
                 //no client found so report that
 #if RELEASE && !PLAYTEST
@@ -3169,17 +3252,38 @@ namespace Together {
         const int PaceCeil = 48;
         const int PaceCeilHard = 96;
         const int PaceSpread = 6;
+        const double PaceStaleSec = 1.0;
+        const int PaceDiffCap = 256;
+        // 每次仅放行一份世界快照：256 KB/s 下限下 64 KB 约 0.25s，避免塞满 1 MB 邮箱造成数秒滞后
+        const int MailboxPendingCap = 64 * 1024;
+        const long MailboxQueueUs = 100L * 1000L;
 
         struct PacedSend {
             public byte[] Data;
             public int Flag;
+            public byte Msg;
+            public double Enqueued;
         }
 
         sealed class PaceLane {
             public readonly Queue<PacedSend> Pending = new Queue<PacedSend>();
+            // 针对单客机的最新不可靠实体差分分片；更新 Tick 到达时整体替换
+            public readonly List<PacedSend> Diffs = new List<PacedSend>();
+            public ushort DiffTick;
+            public bool HaveDiff;
             public int Inflow;
             public int Ceil = PaceCeil;
             public int LastDepth;
+            // 已交付 IO 队列但尚未被 Steam 接受的不可靠字节数
+            public int QueuedUnrel;
+            public int BlockPending;
+            public int BlockQueued;
+            public int BlockSteam;
+            public int DiffSentBytes;
+            public int DiffSentN;
+            public int StaleDrops;
+            public int LimitHits;
+            public double LastDiffSent;
         }
 
         readonly Dictionary<ulong, PaceLane> _pace = new Dictionary<ulong, PaceLane>();
@@ -3191,6 +3295,7 @@ namespace Together {
             public int Flag;
             public int Epoch;
             public int Wait;
+            public PaceLane Lane;
         }
 
         struct Incoming {
@@ -3233,8 +3338,88 @@ namespace Together {
         Outgoing _batchHeld;
         long _nextPaced;
 
-        static bool PaceThis(ReadOnlySpan<byte> data) {
-            return data.Length == 0 || data[0] != (byte)NetmsgId.CLIENT_PlayerJumpRelay;
+        internal string TraceQueues() {
+            int peers = 0;
+            int worstRel = 0;
+            int worstUnrel = 0;
+            int worstUnacked = 0;
+            long worstQueueUs = 0;
+            int worstPing = 0;
+            float outB = 0;
+            float inB = 0;
+            if (Net.IsClient) {
+                peers = 1;
+                worstRel = client_status.m_cbPendingReliable;
+                worstUnrel = client_status.m_cbPendingUnreliable;
+                worstUnacked = client_status.m_cbSentUnackedReliable;
+                worstQueueUs = client_status.m_usecQueueTime.m_SteamNetworkingMicroseconds;
+                worstPing = client_status.m_nPing;
+                outB = client_status.m_flOutBytesPerSec;
+                inB = client_status.m_flInBytesPerSec;
+            } else {
+                foreach (SteamConnectionData connection in connectionMapping.Values) {
+                    SteamNetConnectionRealTimeStatus_t status = connection.connectionStatus;
+                    peers++;
+                    if (status.m_cbPendingReliable > worstRel)
+                        worstRel = status.m_cbPendingReliable;
+                    if (status.m_cbPendingUnreliable > worstUnrel)
+                        worstUnrel = status.m_cbPendingUnreliable;
+                    if (status.m_cbSentUnackedReliable > worstUnacked)
+                        worstUnacked = status.m_cbSentUnackedReliable;
+                    long q = status.m_usecQueueTime.m_SteamNetworkingMicroseconds;
+                    if (q > worstQueueUs)
+                        worstQueueUs = q;
+                    if (status.m_nPing > worstPing)
+                        worstPing = status.m_nPing;
+                    outB += status.m_flOutBytesPerSec;
+                    inB += status.m_flInBytesPerSec;
+                }
+            }
+            int paceDepth = 0;
+            foreach (PaceLane lane in _pace.Values) {
+                int depth = LaneDepth(lane);
+                if (depth > paceDepth)
+                    paceDepth = depth;
+            }
+            return "peers=" + peers
+                + " paceNow=" + paceDepth
+                + " pendingRel=" + worstRel
+                + " pendingUnrel=" + worstUnrel
+                + " unacked=" + worstUnacked
+                + " steamQueueMs=" + (worstQueueUs / 1000)
+                + " ping=" + worstPing
+                + " Bps out=" + (int)outB
+                + " in=" + (int)inB;
+        }
+
+        static int LaneDepth(PaceLane lane) => lane.Pending.Count + lane.Diffs.Count;
+
+        static int SeqDiff(ushort next, ushort prev) {
+            int d = (int)next - prev;
+            if (d > 32767)
+                d -= 65536;
+            if (d < -32767)
+                d += 65536;
+            return d;
+        }
+
+        static bool ReliableFlag(int flag) =>
+            (flag & Steamworks.Constants.k_nSteamNetworkingSend_Reliable) != 0;
+
+        static bool TryLesDiff(ReadOnlySpan<byte> data, int sendFlag, out ushort tick) {
+            tick = 0;
+            if (ReliableFlag(sendFlag))
+                return false;
+            int off = LiteEntitySystem.LesPacket.DiffTickOffset;
+            if (data.Length < 2 || data.Length < off + 2)
+                return false;
+            if (data[0] != (byte)NetmsgId.LiteEntitySystem)
+                return false;
+            byte kind = data[1];
+            if (kind != LiteEntitySystem.LesPacket.DiffSync && kind != LiteEntitySystem.LesPacket.DiffSyncLast)
+                return false;
+            tick = (ushort)(data[off] | (data[off + 1] << 8));
+            return true;
         }
 
         void EnqueueHostPace(ulong steamID, ReadOnlySpan<byte> data, int sendFlag) {
@@ -3242,16 +3427,37 @@ namespace Together {
                 lane = new PaceLane();
                 _pace.Add(steamID, lane);
             }
-            lane.Pending.Enqueue(new PacedSend { Data = data.ToArray(), Flag = sendFlag });
+            var msg = new PacedSend {
+                Data = data.ToArray(),
+                Flag = sendFlag,
+                Msg = data.Length > 0 ? data[0] : (byte)0,
+                Enqueued = UnityEngine.Time.realtimeSinceStartupAsDouble,
+            };
+            if (TryLesDiff(data, sendFlag, out ushort tick)) {
+                int cmp = lane.HaveDiff ? SeqDiff(tick, lane.DiffTick) : 1;
+                if (cmp < 0)
+                    return;
+                if (cmp > 0) {
+                    lane.Diffs.Clear();
+                    lane.DiffTick = tick;
+                    lane.HaveDiff = true;
+                }
+                lane.Diffs.Add(msg);
+            } else {
+                lane.Pending.Enqueue(msg);
+            }
             lane.Inflow++;
+            NetTrace.Pace(LaneDepth(lane), 0);
         }
 
         void DrainHostPace() {
             _paceEpoch++;
+            RefreshMailboxStatus();
             long limited = _nativeIo != IntPtr.Zero
                 ? SteamIoNative.TakeLimit(_nativeIo)
                 : Interlocked.Exchange(ref _limitSteamId, 0);
             if (limited != 0 && _pace.TryGetValue((ulong)limited, out PaceLane hit)) {
+                hit.LimitHits++;
                 hit.Ceil = Math.Max(PaceMin, hit.Ceil / 2);
             }
             if (!Net.IsServer || _pace.Count == 0) {
@@ -3276,10 +3482,38 @@ namespace Together {
             }
         }
 
+        void DropStale(PaceLane lane, double now) {
+            while (lane.Pending.Count > 0) {
+                PacedSend head = lane.Pending.Peek();
+                if (ReliableFlag(head.Flag) || now - head.Enqueued <= PaceStaleSec)
+                    break;
+                lane.Pending.Dequeue();
+                lane.StaleDrops++;
+            }
+            if (lane.HaveDiff && lane.Diffs.Count > 0 && now - lane.Diffs[0].Enqueued > PaceStaleSec) {
+                lane.StaleDrops += lane.Diffs.Count;
+                lane.Diffs.Clear();
+                lane.HaveDiff = false;
+            }
+        }
+
+        void SendPaced(ulong steamId, HSteamNetConnection connection, PaceLane lane, PacedSend msg, int waitMs, int depthLeft) {
+            NetTrace.Sent(msg.Msg, msg.Data != null ? msg.Data.Length : 0);
+            NetTrace.Pace(depthLeft, waitMs);
+            if (_nativeIo != IntPtr.Zero && SteamIoNative.PushPaced(_nativeIo, steamId, connection.m_HSteamNetConnection, msg.Flag, _paceEpoch, msg.Data))
+                return;
+            if (!ReliableFlag(msg.Flag) && msg.Data != null)
+                Interlocked.Add(ref lane.QueuedUnrel, msg.Data.Length);
+            _outPaced.Enqueue(new Outgoing { SteamId = steamId, Conn = connection, Data = msg.Data, Flag = msg.Flag, Epoch = _paceEpoch, Lane = lane });
+        }
+
         void DrainLane(ulong steamId, PaceLane lane, HSteamNetConnection connection) {
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            DropStale(lane, now);
             int inflow = lane.Inflow;
             lane.Inflow = 0;
-            int depth = lane.Pending.Count;
+            int pending = lane.Pending.Count;
+            int depth = pending + lane.Diffs.Count;
             int spill = depth - inflow;
             if (spill < 0) {
                 spill = 0;
@@ -3290,25 +3524,195 @@ namespace Together {
             } else if (depth < PaceCeil && lane.Ceil > PaceCeil) {
                 lane.Ceil = Math.Max(PaceCeil, lane.Ceil - 4);
             }
-            int floor = Math.Min(PaceMin, depth);
+            int floor = Math.Min(PaceMin, pending);
             if (budget < floor) {
                 budget = floor;
             }
             if (budget > lane.Ceil) {
                 budget = lane.Ceil;
             }
-            if (budget > depth) {
-                budget = depth;
+            if (budget > pending) {
+                budget = pending;
             }
             lane.LastDepth = depth;
 
             for (int n = 0; n < budget && lane.Pending.Count > 0; n++) {
                 PacedSend msg = lane.Pending.Dequeue();
-                if (_nativeIo != IntPtr.Zero && SteamIoNative.PushPaced(_nativeIo, steamId, connection.m_HSteamNetConnection, msg.Flag, _paceEpoch, msg.Data)) {
-                    continue;
-                }
-                _outPaced.Enqueue(new Outgoing { SteamId = steamId, Conn = connection, Data = msg.Data, Flag = msg.Flag, Epoch = _paceEpoch });
+                int waitMs = (int)((now - msg.Enqueued) * 1000.0);
+                SendPaced(steamId, connection, lane, msg, waitMs, LaneDepth(lane));
             }
+
+            // Steam 或 IO 线程仍握有上一份快照时保留最新 Tick，下一 Tick 会完整覆盖未确认变更
+            if (lane.Diffs.Count > 0) {
+                int why = MailboxWait(steamId, lane);
+                if (why == WaitPending)
+                    lane.BlockPending++;
+                else if (why == WaitQueued)
+                    lane.BlockQueued++;
+                else if (why == WaitSteam)
+                    lane.BlockSteam++;
+                if (why != WaitClear)
+                    return;
+            }
+
+            int diffSend = lane.Diffs.Count;
+            if (diffSend > PaceDiffCap)
+                diffSend = PaceDiffCap;
+            int sentBytes = 0;
+            for (int i = 0; i < diffSend; i++) {
+                PacedSend msg = lane.Diffs[i];
+                int waitMs = (int)((now - msg.Enqueued) * 1000.0);
+                if (msg.Data != null)
+                    sentBytes += msg.Data.Length;
+                SendPaced(steamId, connection, lane, msg, waitMs, LaneDepth(lane) - i);
+            }
+            if (diffSend > 0) {
+                lane.DiffSentN += diffSend;
+                lane.DiffSentBytes += sentBytes;
+                lane.LastDiffSent = now;
+            }
+            if (diffSend > 0) {
+                if (diffSend >= lane.Diffs.Count) {
+                    lane.Diffs.Clear();
+                    lane.HaveDiff = false;
+                } else {
+                    lane.Diffs.RemoveRange(0, diffSend);
+                }
+            }
+        }
+
+        // 每帧刷新各连接实时发送邮箱状态，避免 1 秒间隔过慢导致把整秒快照推入已满邮箱
+        void RefreshMailboxStatus() {
+            if (!Net.IsServer)
+                return;
+            SteamNetConnectionRealTimeStatus_t status = new SteamNetConnectionRealTimeStatus_t();
+            SteamNetConnectionRealTimeLaneStatus_t laneStatus = new SteamNetConnectionRealTimeLaneStatus_t();
+            foreach (SteamConnectionData conn in connectionMapping.Values) {
+                EResult result = is_steamserver
+                    ? SteamGameServerNetworkingSockets.GetConnectionRealTimeStatus(conn.connection, ref status, 0, ref laneStatus)
+                    : SteamNetworkingSockets.GetConnectionRealTimeStatus(conn.connection, ref status, 0, ref laneStatus);
+                if (result == EResult.k_EResultOK)
+                    conn.connectionStatus = status;
+            }
+        }
+
+        const int WaitClear = 0;
+        const int WaitPending = 1;
+        const int WaitQueued = 2;
+        const int WaitSteam = 3;
+
+        int MailboxWait(ulong steamId, PaceLane lane) {
+            if (!connectionMapping.TryGetValue(steamId, out SteamConnectionData conn))
+                return WaitClear;
+            SteamNetConnectionRealTimeStatus_t status = conn.connectionStatus;
+            int queued = Volatile.Read(ref lane.QueuedUnrel);
+            if (queued < 0)
+                queued = 0;
+            if (status.m_cbPendingUnreliable > MailboxPendingCap)
+                return WaitPending;
+            if (queued > 0 && status.m_cbPendingUnreliable + queued > MailboxPendingCap)
+                return WaitQueued;
+            long qUs = status.m_usecQueueTime.m_SteamNetworkingMicroseconds;
+            if (qUs > MailboxQueueUs && qUs < 10L * 1000L * 1000L)
+                return WaitSteam;
+            return WaitClear;
+        }
+
+        internal void TraceWaits() {
+            if (!log.verbose || !Net.IsServer)
+                return;
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            int peers = 0;
+            int hot = 0;
+            int silentMax = 0;
+            long qMax = 0;
+            var lines = new List<string>();
+            foreach (KeyValuePair<ulong, SteamConnectionData> item in connectionMapping) {
+                peers++;
+                SteamNetConnectionRealTimeStatus_t status = item.Value.connectionStatus;
+                _pace.TryGetValue(item.Key, out PaceLane lane);
+                long qUs = status.m_usecQueueTime.m_SteamNetworkingMicroseconds;
+                bool qReal = qUs >= 0 && qUs < 120L * 1000L * 1000L;
+                int qMs = qReal ? (int)(qUs / 1000) : -1;
+                if (qReal && qUs > qMax)
+                    qMax = qUs;
+                int queued = lane == null ? 0 : Volatile.Read(ref lane.QueuedUnrel);
+                if (queued < 0)
+                    queued = 0;
+                int silent = -1;
+                int held = 0;
+                if (lane != null && lane.LastDiffSent > 0)
+                    silent = (int)((now - lane.LastDiffSent) * 1000.0);
+                if (lane != null && lane.HaveDiff && lane.Diffs.Count > 0)
+                    held = (int)((now - lane.Diffs[0].Enqueued) * 1000.0);
+                if (silent > silentMax)
+                    silentMax = silent;
+                int blocks = lane == null ? 0 : lane.BlockPending + lane.BlockQueued + lane.BlockSteam;
+                bool waiting = qMs >= 100
+                    || status.m_cbPendingUnreliable + queued > MailboxPendingCap
+                    || silent >= 500
+                    || blocks > 0
+                    || status.m_cbPendingReliable > 16 * 1024
+                    || (lane != null && (lane.LimitHits > 0 || lane.StaleDrops > 0));
+                if (waiting) {
+                    hot++;
+                    string why = "clear";
+                    if (lane != null) {
+                        int kinds = (lane.BlockPending > 0 ? 1 : 0) + (lane.BlockQueued > 0 ? 1 : 0) + (lane.BlockSteam > 0 ? 1 : 0);
+                        if (kinds > 1)
+                            why = "mixed";
+                        else if (lane.BlockPending > 0)
+                            why = "pending";
+                        else if (lane.BlockQueued > 0)
+                            why = "queued";
+                        else if (lane.BlockSteam > 0)
+                            why = "steam";
+                    }
+                    string name = item.Key.ToString();
+                    if (SteamIDToNetPlayerDict.TryGetValue(item.Key, out ScavPlayer plr) && plr != null && !string.IsNullOrEmpty(plr.playerName))
+                        name = OneLine(plr.playerName);
+                    lines.Add("net wait name=\"" + name + "\""
+                        + " ping=" + status.m_nPing
+                        + " rate=" + (status.m_nSendRateBytesPerSecond / 1024) + "KB"
+                        + " out=" + ((int)status.m_flOutBytesPerSec / 1024) + "KB"
+                        + " in=" + ((int)status.m_flInBytesPerSec / 1024) + "KB"
+                        + " q=" + (qReal ? qMs.ToString() : "unset")
+                        + " unrel=" + (status.m_cbPendingUnreliable / 1024) + "KB"
+                        + " rel=" + (status.m_cbPendingReliable / 1024) + "KB"
+                        + " unacked=" + (status.m_cbSentUnackedReliable / 1024) + "KB"
+                        + " ours=" + (queued / 1024) + "KB"
+                        + " held=" + held
+                        + " silent=" + silent
+                        + " blocks=" + (lane == null ? 0 : lane.BlockPending)
+                        + "/" + (lane == null ? 0 : lane.BlockQueued)
+                        + "/" + (lane == null ? 0 : lane.BlockSteam)
+                        + " sent=" + (lane == null ? 0 : lane.DiffSentBytes / 1024) + "KB"
+                        + " n=" + (lane == null ? 0 : lane.DiffSentN)
+                        + " stale=" + (lane == null ? 0 : lane.StaleDrops)
+                        + " limit=" + (lane == null ? 0 : lane.LimitHits)
+                        + " qual=" + (int)(status.m_flConnectionQualityLocal * 100f)
+                        + "/" + (int)(status.m_flConnectionQualityRemote * 100f)
+                        + " why=" + why);
+                }
+                if (lane != null) {
+                    lane.BlockPending = 0;
+                    lane.BlockQueued = 0;
+                    lane.BlockSteam = 0;
+                    lane.DiffSentBytes = 0;
+                    lane.DiffSentN = 0;
+                    lane.StaleDrops = 0;
+                    lane.LimitHits = 0;
+                }
+            }
+            log.l("net waits peers=" + peers + " hot=" + hot + " silentMax=" + silentMax + " qMax=" + (qMax / 1000));
+            for (int i = 0; i < lines.Count; i++)
+                log.l(lines[i]);
+        }
+
+        static void ReleaseQueued(Outgoing msg) {
+            if (msg.Lane == null || ReliableFlag(msg.Flag) || msg.Data == null)
+                return;
+            Interlocked.Add(ref msg.Lane.QueuedUnrel, -msg.Data.Length);
         }
 
         public void SendThroughSteamSocket(in HSteamNetConnection connection, ReadOnlySpan<byte> data, int sendFlag) {
@@ -3378,6 +3782,8 @@ namespace Together {
 
 
         public void Server_SendTo(in int steam_sendFlags, in NetDataWriter writer, in knetid clientid) {
+            if (OwnerPipe.TrySend(clientid, writer.AsReadOnlySpan()))
+                return;
             if (SteamIDToClientIDDict.TryGet(clientid, out ulong user_steamid)) {
                 SendThroughSteamSocket(user_steamid, writer.AsReadOnlySpan(), steam_sendFlags);
             } else {
@@ -3398,6 +3804,8 @@ namespace Together {
 
 
         public void Server_SendTo(in DeliveryMethod delivery, in ReadOnlySpan<byte> data, in knetid clientid) {
+            if (OwnerPipe.TrySend(clientid, data))
+                return;
             if (SteamIDToClientIDDict.TryGet(clientid, out ulong user_steamid)) {
                 SendThroughSteamSocket(user_steamid, data, delivery);
             } else {
@@ -3469,18 +3877,7 @@ namespace Together {
             if (_ioStopped || _nativeIo != IntPtr.Zero || _ioThread != null) {
                 return;
             }
-            IntPtr native = IntPtr.Zero;
-            string error = null;
-            try {
-                native = SteamIoNative.TryStart(out error);
-            } catch (Exception e) {
-                error = e.GetType().Name + " " + e.Message;
-            }
-            if (native != IntPtr.Zero) {
-                _nativeIo = native;
-                return;
-            }
-            Plugin.Logger.LogError("TogetherSteamIo native thread unavailable: " + error);
+            // 原生 TogetherSteamIo 线程会丢弃客户端不可靠角色同步包导致橡皮筋回弹，当前固定走托管 IoLoop 收发路径
             _ioRun = true;
             _wake = new AutoResetEvent(false);
             _ioThread = new Thread(IoLoop) { IsBackground = true, Name = "TogetherSteamIo" };
@@ -3609,7 +4006,9 @@ namespace Together {
             }
             if (msg.Wait < 40) {
                 _outLater.Enqueue(msg);
+                return true;
             }
+            ReleaseQueued(msg);
             return true;
         }
 
@@ -3674,6 +4073,7 @@ namespace Together {
         bool TrySend(Outgoing msg) {
             EResult result = SendBytesOnIo(msg.Conn, msg.Data, msg.Flag);
             if (result != EResult.k_EResultLimitExceeded) {
+                ReleaseQueued(msg);
                 return true;
             }
             if (msg.SteamId != 0) {
@@ -3703,45 +4103,39 @@ namespace Together {
             if (snap == null || snap.Length == 0) {
                 return;
             }
-            int cap = _ioClient ? ClientPollCap : HostPollCap;
-            if (_incoming.Count >= cap) {
-                return;
-            }
-            int remaining = cap;
             for (int c = 0; c < snap.Length; c++) {
-                if (_ioClient && remaining <= 0) {
-                    break;
-                }
                 PollTarget target = snap[c];
                 if (!target.Ready) {
                     continue;
                 }
-                // Steamworks.NET rejects the call unless the array length equals this count.
-                int messageCount = is_steamserver
-                    ? SteamGameServerNetworkingSockets.ReceiveMessagesOnConnection(target.Conn, ptrs, ptrs.Length)
-                    : SteamNetworkingSockets.ReceiveMessagesOnConnection(target.Conn, ptrs, ptrs.Length);
-                if (messageCount <= 0) {
-                    continue;
-                }
-                if (messageCount > ptrs.Length) {
-                    messageCount = ptrs.Length;
-                }
-                for (int i = 0; i < messageCount; i++) {
-                    SteamNetworkingMessage_t data = Marshal.PtrToStructure<SteamNetworkingMessage_t>(ptrs[i]);
-                    int size = data.m_cbSize;
-                    if (size < 0) {
-                        size = 0;
+                // 持续排空至 Steam 接收队列无剩余消息，避免单次唤醒止步 256 条造成积压
+                while (true) {
+                    int messageCount = is_steamserver
+                        ? SteamGameServerNetworkingSockets.ReceiveMessagesOnConnection(target.Conn, ptrs, ptrs.Length)
+                        : SteamNetworkingSockets.ReceiveMessagesOnConnection(target.Conn, ptrs, ptrs.Length);
+                    if (messageCount <= 0) {
+                        break;
                     }
-                    FindTheBugInator.NoteSteamIn(size);
-                    byte[] buffer = new byte[size];
-                    if (size > 0) {
-                        Marshal.Copy(data.m_pData, buffer, 0, size);
+                    if (messageCount > ptrs.Length) {
+                        messageCount = ptrs.Length;
                     }
-                    SteamNetworkingMessage_t.Release(ptrs[i]);
-                    _incoming.Enqueue(new Incoming { SteamId = target.SteamId, Data = buffer });
-                }
-                if (_ioClient) {
-                    remaining -= messageCount;
+                    for (int i = 0; i < messageCount; i++) {
+                        SteamNetworkingMessage_t data = Marshal.PtrToStructure<SteamNetworkingMessage_t>(ptrs[i]);
+                        int size = data.m_cbSize;
+                        if (size < 0) {
+                            size = 0;
+                        }
+                        FindTheBugInator.NoteSteamIn(size);
+                        byte[] buffer = new byte[size];
+                        if (size > 0) {
+                            Marshal.Copy(data.m_pData, buffer, 0, size);
+                        }
+                        SteamNetworkingMessage_t.Release(ptrs[i]);
+                        _incoming.Enqueue(new Incoming { SteamId = target.SteamId, Data = buffer });
+                    }
+                    if (messageCount < ptrs.Length) {
+                        break;
+                    }
                 }
             }
         }

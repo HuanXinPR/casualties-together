@@ -1,4 +1,4 @@
-﻿using BepInEx.Configuration;
+using BepInEx.Configuration;
 using HarmonyLib;
 using System.Collections.Generic;
 using UnityEngine;
@@ -42,15 +42,6 @@ namespace Together.UI.TeammateList {
         private static class ReadSettingsPatch {
             private static void Postfix(List<Setting> __result) {
                 Add(__result, applyNow: true);
-            }
-        }
-
-        [HarmonyPatch(typeof(Locale), nameof(Locale.GetOther))]
-        private static class LabelPatch {
-            private static void Postfix(string str, ref string __result) {
-                if (str == "gameset" + Id) {
-                    __result = "Teammate list";
-                }
             }
         }
 

@@ -28,6 +28,7 @@ public static class CoopKeybinds {
     public const string woundview = prefix + "woundview"; //, KeyCode.R 
     public const string push = prefix + "push"; // keyCode.F
     public const string throwfriend = prefix + "throwfriend"; // keyCode.F, only while carrying
+    public const string dunebite = prefix + "dunebite"; // keyCode.K
     public const string hug = prefix + "hug"; // keyCode.H 
     public const string carry = prefix + "carry";  // keyCode.O 
     public const string inventory = prefix + "inventory"; // keyCode.I 
@@ -41,6 +42,7 @@ public static class CoopKeybinds {
         { CoopKeybinds.woundview , KeyCode.R },
         { CoopKeybinds.push, KeyCode.F },
         { CoopKeybinds.throwfriend, KeyCode.F },
+        { CoopKeybinds.dunebite, KeyCode.K },
         { CoopKeybinds.hug, KeyCode.H },
         { CoopKeybinds.piggyback, KeyCode.P },
         { CoopKeybinds.carry, KeyCode.O },
@@ -202,6 +204,9 @@ public class ClientMain : MonoBehaviour {
     }
     void Start() {
 
+        ProfileConsent.RegisterNet();
+        LadderStream.RegisterNet();
+
         Multiplayer.RegisterCustomClientReceiver("CustomCommand", RunCustomCommand);
 
         Multiplayer.RegisterCustomClientReceiver("cleanworld", (reader) => {
@@ -262,10 +267,12 @@ public class ClientMain : MonoBehaviour {
                         if (locbody.alive) {
 
                             var curmovedir_is_not_zero = locbody.moveDir != Vector2.zero;
+                            Vector2 liveVel = locbody.rb != null ? locbody.rb.velocity : Vector2.zero;
+                            bool fast = ClientToServer_NetBodySyncPacket.PoseFast(locbody.standing, locbody.moveDir, liveVel);
 
                             var newlook = (Vector2Int16)(locbody.targetLookPos);
 
-                            if (curmovedir_is_not_zero || !locbody.standing) {
+                            if (fast) {
                                 cansendsyncnow = current_sync_delta >= 0.035f; // faster
                             }
 
@@ -273,6 +280,8 @@ public class ClientMain : MonoBehaviour {
 
                                 if (newlook != last_looktarget) {
                                     cansendsyncnow = current_sync_delta >= 0.065f; // faster
+                                } else if (!last_pose_fast && fast) {
+                                    cansendsyncnow = true;
                                 } else {
                                     if (last_movedir_thing == Vector2.zero) {
                                         if (curmovedir_is_not_zero) {
@@ -286,6 +295,8 @@ public class ClientMain : MonoBehaviour {
                                 }
 
                             }
+
+                            last_pose_fast = fast;
 
                             last_movedir_thing = locbody.moveDir;
                             last_looktarget = (Vector2Int16)(locbody.targetLookPos);
@@ -404,6 +415,7 @@ public class ClientMain : MonoBehaviour {
     // 静态节流时间戳，统一收敛自动同步与手动触发的角色包发送节拍
     internal static double _last_sync_time = 0;
     Vector2 last_movedir_thing = Vector2.zero;
+    bool last_pose_fast;
     Vector2Int16 last_looktarget = new();
 
 
@@ -891,13 +903,21 @@ public class ClientMain : MonoBehaviour {
 
 
 
+    // 房主退回主菜单后的短拦截窗，避免已在途的旧开局包把客机重新拉进局内
+    internal static float DropStartAfterHostMenuUntil;
+
     [ClientReceiver((byte)NetmsgId.CLIENT_GoBackToMainMenu)]
     static void ClientReceiver__GoBackToMainMenu(knetid _, LiteNetLib.Utils.NetDataReader reader) {
 
         Multiplayer.DoMultiplayerStatusMessageLog("Received announcement to go to main menu.");
 
         Multiplayer.showMultiplayerMenu = true;
-        PlayerCamera.main.ToMainMenu();
+        DropStartAfterHostMenuUntil = Time.unscaledTime + 1f;
+        WorldMP.AbortClientWorldgenWait = true;
+        // 物种选择界面无 PlayerCamera，直接调用 ToMainMenu 会抛 NRE 导致后续旧开局包仍被加载
+        PlayerCamera cam = PlayerCamera.main;
+        if (cam != null)
+            cam.ToMainMenu();
 
     }
 
@@ -1168,6 +1188,15 @@ public class ClientMain : MonoBehaviour {
 #if FULLGAME
         AchievementBreakSync.ReadAnnouncementFlag(reader);
 #endif
+
+        if (DropStartAfterHostMenuUntil > Time.unscaledTime && !Util.IsInWorld()) {
+            DropStartAfterHostMenuUntil = 0f;
+            WorldMP.AbortClientWorldgenWait = false;
+            Multiplayer.DoMultiplayerStatusMessageLog("Host returned to the menu. Staying on the character screen.");
+            return;
+        }
+        DropStartAfterHostMenuUntil = 0f;
+        WorldMP.AbortClientWorldgenWait = false;
 
         Multiplayer.rules = sgap.rules;
         Multiplayer.ApplyGameRules();
