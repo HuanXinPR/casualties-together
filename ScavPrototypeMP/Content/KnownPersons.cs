@@ -48,8 +48,8 @@ public partial class KnownPersons : CasualtiesTogetherSingleton {
         return false;
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsSteamUserBanned(ulong user) {
-        return GeneralSettings.EnableGlobalBanlist && BANNED != null && user != 0 && BANNED.Contains(user);
+    public static bool IsSteamUserBanned(ulong user, bool force = false) {
+        return (GeneralSettings.EnableGlobalBanlist || force) && BANNED != null && user != 0 && BANNED.Contains(user);
     }
 
     public static void LoadTagsFor(ScavPlayer plr) {

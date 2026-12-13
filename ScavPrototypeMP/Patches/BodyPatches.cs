@@ -660,7 +660,7 @@ namespace Together {
         static Vector2 ogcampos;
         static Vector2 ogbodypos;
 
-        // drill pod / doPod / ascent: everyone belongs on the same spot, not spread by prior X.
+        // 钻井舱 / doPod / 升层 / 实验室：全员归位同一点，不沿用上一层的 X 偏移
         public static bool ShouldKeepLayerXOffset() {
             if (!Multiplayer.rules.LayerFinishKeepXOffset) {
                 return false;
@@ -669,6 +669,9 @@ namespace Together {
                 return false;
             }
             if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 10) {
+                return false;
+            }
+            if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11) {
                 return false;
             }
             return true;
@@ -683,7 +686,12 @@ namespace Together {
             ogcampos = PlayerCamera.main.transform.position;
 
             bool ascent = WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 10;
-            if ((ShouldKeepLayerXOffset() || ascent) && ScavPlayer.TryGetLocalNetBody(out NetBody pb) && Net.IsServer && ScavPlayer.LocalPlayer.IsAlive()) {
+            bool lab = WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11;
+            if ((ShouldKeepLayerXOffset() || ascent || lab) && ScavPlayer.TryGetLocalNetBody(out NetBody pb) && Net.IsServer && ScavPlayer.LocalPlayer.IsAlive()) {
+                // 读档重连已在 Body.Start 恢复位置，跳过原版 PlaceBody 避免被拉回实验室出生点
+                if (lab && pb.plr != null && pb.plr.ServerPlayerState != null && pb.plr.ServerPlayerState.did_give_spawn_location_from_a_save) {
+                    return false;
+                }
                 float x = ascent ? 0f : ScavPlayer.LocalPlayer.ServerPlayerState.layer_transition_x_offset;
                 pb.SetBodyPosition(Util.PlaceBody_FindSpawnLocation(x, pb.body));
                 return false;
@@ -711,19 +719,23 @@ namespace Together {
                 } else {
                     has_spawn_location = true;
                     Vector2 podSpawn = body.transform.position;
-                    bool packTogether = WorldGeneration.world != null && (WorldGeneration.world.doPod || WorldGeneration.world.biomeDepth == 10);
-                    bool levelSpawn = WorldSpawn.Applies(WorldGeneration.world);
+                    bool lab = WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11;
+                    bool packTogether = WorldGeneration.world != null && (WorldGeneration.world.doPod || WorldGeneration.world.biomeDepth == 10 || lab);
+                    bool levelSpawn = !lab && WorldSpawn.Applies(WorldGeneration.world);
                     MapPoses.TryApply(body);
                     foreach (NetBody item in NetBody.all_instances) {
                         if (item.IsPlayer && !item.IsBodyLocal()) {
                             item.plr.ResetEntropy();
                             if (item.body != null && MapPoses.TryApply(item.body))
                                 continue;
-                            // a saved level spawn is one spot. pod and ascent match the host. otherwise keep their X.
+                            // 实验室读档玩家已由存档放置到位，仅未读档客机归位到实验室标记点
+                            if (lab && item.plr != null && item.plr.ServerPlayerState != null && item.plr.ServerPlayerState.did_give_spawn_location_from_a_save)
+                                continue;
+                            // 固定关卡出生点归位同一点；钻井舱、升层与实验室对齐主机/实验室点；其余保留各自 X
                             item.SetBodyPosition(levelSpawn
                                 ? WorldSpawn.Pos
                                 : packTogether
-                                ? podSpawn
+                                ? (lab ? Util.LabSpawnPosition() : podSpawn)
                                 : new Vector2(item.transform.position.x, podSpawn.y));
                         }
                     }

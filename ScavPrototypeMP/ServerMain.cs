@@ -674,6 +674,12 @@ public class ServerMain : MonoBehaviour {
 
 
     public static void LateSpawnLocation(NetBody b) {
+        if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11) {
+            b.SetBodyPosition(Util.LabSpawnPosition());
+            if (b != null && b.plr != null)
+                PlayerCheckpoint.ReclaimGear(b.plr.playerId);
+            return;
+        }
         if (WorldSpawn.Applies(WorldGeneration.world)) {
             b.SetBodyPosition(WorldSpawn.Pos);
             if (b != null && b.plr != null)
@@ -2031,8 +2037,8 @@ public class ServerMain : MonoBehaviour {
                 if (!plr.IsLocal) {
                     plr.ServerPlayerState.is_loaded_in = true;
                     if (pb.alive && !plr.Server_HasForcedServerOwnershipOfBody()) {
-                        {
-                            // 移除服务端恒为 false 的客户端静态标志误判，恢复乱序旧位置包拦截与 SetNetIgnoreTime 传送/击退防回弹窗口
+                        // 首包直接建基线，后续按客户端单调序号拦截乱序旧包，并以实时忽略窗口替代修改未来 Tick
+                        if (pb._hasSyncPacket) {
                             var seqDiff = LiteEntitySystem.Utils.SequenceDiff(pack.Tick, pb._lastSyncPacketReceiveTick);
                             if (seqDiff <= 0) {
                                 NetTrace.PoseDropped();
@@ -2041,11 +2047,18 @@ public class ServerMain : MonoBehaviour {
 #endif
                                 return;
                             }
-                            pb._lastSyncPacketReceiveTick = pack.Tick;
+                        }
+                        pb._hasSyncPacket = true;
+                        pb._lastSyncPacketReceiveTick = pack.Tick;
 
-                            if (pb.body != null) {
-                                pack.Apply(pb);
-                            }
+                        double now = Time.realtimeSinceStartupAsDouble;
+                        if (now < pb._netIgnoreUntil) {
+                            return;
+                        }
+                        pb._lastSyncPacketReceiveTime = now;
+
+                        if (pb.body != null) {
+                            pack.Apply(pb);
                         }
 
                         if (pack.IncludeRagData() && !reader.EndOfData && pb.piggybacking_on == null) {

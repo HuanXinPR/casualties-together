@@ -1612,6 +1612,22 @@ public static class Body_Attack_MultiplayerPatch {
 
 // !!! current solution relies that   shotsPerFire is only used once in the gun script!!!!
 
+// 暂存空膛事件直到射击转发到达以确认是射后退壳；若为真实手动拉栓退弹，超时后补吐实弹
+sealed class ChamberEject : MonoBehaviour {
+    internal GunScript gun;
+    internal bool spent;
+    internal float spentUntil;
+    internal bool waiting;
+    internal float since;
+
+    void Update() {
+        if (!Net.IsRunning || !waiting || Time.time < since + 0.35f)
+            return;
+        waiting = false;
+        GunScript_Fire_MultiplayerPatch.SpawnEjectedRound(gun, RoundInChamber.Round);
+    }
+}
+
 public class TrackerGunScript : BaseComponentTracker<GunScript> {
     public int shotsPerFire { get; private set; }
     public SyncInfo si => tracker.syncInfo;
@@ -2345,6 +2361,8 @@ public static class GunScript_Fire_MultiplayerPatch {
         gst.ApplyRecoil();
 
         // picture only. chamber and the tube are applied by the server, then synced.
+        // 半自动/全自动远程射击后弹膛状态会从实弹直接同步为空，先标记该发已击发以吐弹壳而非实弹
+        NoteSpentShot(gun);
         gst.replayOrigin = gun_barrel_origin;
         gst.replayAngles = pelletAngles ?? Array.Empty<float>();
         bool prevStatic = TurretScript_Shoot_MultiplayerPatch.HitOnlyStatic;
@@ -2379,14 +2397,15 @@ public static class GunScript_Fire_MultiplayerPatch {
         if (!hadLiveRound && gun.roundsInMag > 0)
             gun.roundsInMag--;
 
-        bool pump = gun.firingMode == FiringMode.Pump;
-        if (pump || !cycled) {
+        // 原版 Fire() 在开栓前会把弹膛写成弹壳；服务端远端副本仍持有实弹状态，需先改写为弹壳
+        if (hadLiveRound || gun.roundInChamber == RoundInChamber.None)
             gun.roundInChamber = RoundInChamber.Casing;
-            return;
-        }
 
-        if (gun.roundInChamber != RoundInChamber.None)
-            SpawnEjectedRound(gun, gun.roundInChamber);
+        bool pump = gun.firingMode == FiringMode.Pump;
+        if (pump || !cycled)
+            return;
+
+        SpawnEjectedRound(gun, RoundInChamber.Casing);
         gun.roundInChamber = RoundInChamber.None;
         gun.racked = true;
         gun.lastRacked = true;
@@ -2410,6 +2429,11 @@ public static class GunScript_Fire_MultiplayerPatch {
             gun.roundInChamber = RoundInChamber.Round;
             gun.roundsInMag--;
         }
+        ChamberEject rackWatch = gun.GetComponent<ChamberEject>();
+        if (rackWatch != null) {
+            rackWatch.spent = false;
+            rackWatch.waiting = false;
+        }
         gun.racked = racked;
         gun.lastRacked = racked;
     }
@@ -2421,6 +2445,44 @@ public static class GunScript_Fire_MultiplayerPatch {
         var spawned = UnityEngine.Object.Instantiate(Resources.Load(res), gun.transform.position, gun.transform.rotation) as GameObject;
         if (spawned != null && spawned.TryGetComponent(out Rigidbody2D rb))
             rb.velocity = gun.transform.up * 12f;
+    }
+
+    // 半自动/全自动射击同步会把弹膛从实弹直接清空；先记录已击发，避免观测端误吐实弹
+    internal static void NoteSpentShot(GunScript gun) {
+        if (gun == null || gun.firingMode == FiringMode.Pump)
+            return;
+        ChamberEject watch = gun.GetComponent<ChamberEject>();
+        if (watch == null)
+            watch = gun.gameObject.AddComponent<ChamberEject>();
+        watch.gun = gun;
+        watch.spent = true;
+        watch.spentUntil = Time.time + 0.5f;
+        if (!watch.waiting)
+            return;
+        watch.waiting = false;
+        watch.spent = false;
+        SpawnEjectedRound(gun, RoundInChamber.Casing);
+    }
+
+    internal static void EjectClearedChamber(GunScript gun, RoundInChamber prev) {
+        if (gun == null || prev == RoundInChamber.None)
+            return;
+        if (prev != RoundInChamber.Round) {
+            SpawnEjectedRound(gun, prev);
+            return;
+        }
+        ChamberEject watch = gun.GetComponent<ChamberEject>();
+        if (watch != null && watch.spent && Time.time <= watch.spentUntil) {
+            watch.spent = false;
+            watch.waiting = false;
+            SpawnEjectedRound(gun, RoundInChamber.Casing);
+            return;
+        }
+        if (watch == null)
+            watch = gun.gameObject.AddComponent<ChamberEject>();
+        watch.gun = gun;
+        watch.waiting = true;
+        watch.since = Time.time;
     }
 
     static void WritePelletAngles(LiteNetLib.Utils.NetDataWriter writer, List<float> angles) {

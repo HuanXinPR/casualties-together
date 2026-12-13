@@ -458,6 +458,7 @@
   "casualtiestogether_gameset_casualtiestogether_woundview": "MP Ver panel de salud de otros",
   "casualtiestogether_gameset_casualtiestogether_inventory": "MP Ver inventario de otros",
   "casualtiestogether_gameset_casualtiestogether_showplrs": "MP Ver jugadores lejanos",
+  "casualtiestogether_gameset_casualtiestogether_itemlink": "MP Mostrar objeto en el chat",
   "casualtiestogether_discord_joinrequest": "Solicitud de unirse de Discord",
   "casualtiestogether_discord_joinrequesttext": "{0} quiere unirse a tu partida.",
   "casualtiestogether_discord_joinallow": "Permitir",

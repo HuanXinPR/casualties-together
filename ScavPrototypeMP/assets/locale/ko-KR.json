@@ -458,6 +458,7 @@
   "casualtiestogether_gameset_casualtiestogether_woundview": "MP 상대 건강 패널",
   "casualtiestogether_gameset_casualtiestogether_inventory": "MP 상대 소지품",
   "casualtiestogether_gameset_casualtiestogether_showplrs": "MP 플레이어 표시",
+  "casualtiestogether_gameset_casualtiestogether_itemlink": "MP 채팅에 아이템 표시",
   "casualtiestogether_discord_joinrequest": "Discord 참가 요청",
   "casualtiestogether_discord_joinrequesttext": "{0}님이 게임에 참가하려고 합니다.",
   "casualtiestogether_discord_joinallow": "허용",

@@ -7,10 +7,8 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
-using Unity.Collections;
 using Unity.VisualScripting;
 using UnityEngine;
-using UnityEngine.U2D.IK;
 using Random = UnityEngine.Random;
 
 namespace Together;
@@ -946,41 +944,52 @@ static class StalactiteFall {
     }
 }
 
+// 原版钟乳石倒计时写在 OnWillRenderObject 中，但子渲染器导致该回调常不触发，
+// 且客机本地 Drop() 会被主机刚体同步拉回天花板，因此统一改为服务端权威驱动。
+static class StalactiteDropMp {
+    internal static void Tick(StalactiteDropper drop) {
+        if (!Net.IsRunning || !Net.IsServer || drop == null)
+            return;
+        Traverse tr = Traverse.Create(drop);
+        if (!tr.Field("dropped").FieldExists() || tr.Field("dropped").GetValue<bool>())
+            return;
+        Rigidbody2D rb = drop.GetComponent<Rigidbody2D>();
+        if (rb != null && rb.bodyType == RigidbodyType2D.Dynamic)
+            return;
+        if (!drop.counting && !Arm(drop, tr))
+            return;
+        if (!tr.Field("countTime").FieldExists())
+            return;
+        float count = tr.Field("countTime").GetValue<float>() - Time.deltaTime;
+        tr.Field("countTime").SetValue(count);
+        if (count <= 0f)
+            drop.Drop();
+    }
+
+    static bool Arm(StalactiteDropper drop, Traverse tr) {
+        foreach (ScavPlayer plr in ScavPlayer.AllLivingPlayers) {
+            Body body = plr != null ? plr.body : null;
+            if (body == null || !Under(drop, body))
+                continue;
+            if (tr.Field("lastVel").FieldExists() && body.rb != null)
+                tr.Field("lastVel").SetValue(body.rb.velocity.x);
+            drop.counting = true;
+            return true;
+        }
+        return false;
+    }
+
+    static bool Under(StalactiteDropper drop, Body body) {
+        Vector2 origin = drop.transform.position;
+        Vector2 at = body.transform.position;
+        return at.y < origin.y && at.y + 50f > origin.y && Mathf.Abs(at.x - origin.x) < 5f;
+    }
+}
+
 [HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.OnWillRenderObject))]
 public static class StalactiteDropper_OnWillRenderObject_MultiplayerPatch {
 
-    static void Prefix(StalactiteDropper __instance) {
-        if (Multiplayer.IsNetworkActiveAndIsClient() &&
-            __instance.GetComponent<Rigidbody2D>().bodyType != RigidbodyType2D.Dynamic // check if its still attached to the ceiling
-        ) {
-
-            //OG: StalactiteDropper.OnWillRenderObject V5t4 
-            RaycastHit2D raycastHit2D = Physics2D.Raycast(__instance.transform.position, Vector2.down, 40f, LayerMask.GetMask("Body", "Limb"));
-            if ((bool)raycastHit2D) {
-
-                if (NetObjectRegistry.TryGetSyncInfoOrRegister(__instance, out var si)) {
-
-                    // check if its actually local player
-                    if (raycastHit2D.collider.TryGetComponent<Limb>(out var l) && Util.IsBodyLocal(l.body)) {
-                    } else if (raycastHit2D.collider.TryGetComponent<Body>(out var b) && Util.IsBodyLocal(b)) {
-                    } else {
-                        return; // if not a local body , return right now 
-                    }
-
-
-                    var cd = __instance.GetOrAddComponent<ScavTraps.DamagingCrateCooldownThing>();
-                    if (!cd.stalagtite_dropped) {
-                        cd.stalagtite_dropped = true;
-
-                        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_ITriggeredStalactiteDropperDropCounter, si.syncId, false);
-                    }
-
-
-                }
-            }
-
-        }
-    }
+    static bool Prefix() => !Net.IsRunning;
 
 
 

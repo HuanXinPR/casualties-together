@@ -160,7 +160,7 @@ namespace Together {
 
         [SyncVarFlags(SyncFlags.Interpolated | SyncFlags.LagCompensated | SyncFlags.AlwaysRollback)]
         internal SyncVar<Vector2> _position;
-        private SyncVar<Vector2_4byte_200> _velocity;
+        internal SyncVar<Vector2_4byte_200> _velocity; // 供 CharSync 远端攀爬与移动修正读取
 
         private SyncVar<SByteScalarVec2> _moveDir;
         [SyncVarFlags(SyncFlags.Interpolated | SyncFlags.LagCompensated | SyncFlags.SyncGroup4)]
@@ -768,9 +768,10 @@ namespace Together {
         private void OnVelocityUpdate() {
             if (Util.IsWorldGenerated() && CreateCharacter()) {
                 if (!nb.IsLocal && nb.body.standing && nb.body.rb != null && !nb.ShovePoseHeld()) {
-                    // 站立快照间隔期间延续最新速度并记录远端倾身，避免清零速度导致原地停顿后瞬移
                     RemoteLean.Note(nb.body, _velocity.Value);
-                    nb.body.rb.velocity = _velocity.Value;
+                    // 0.7f 插值平滑网络速度突变，降低远端角色站立移动时的微抖动
+                    Vector2 newVelocity = Vector2.Lerp(nb.body.GetVelocity(), _velocity.Value, 0.7f);
+                    nb.body.rb.velocity = newVelocity;
                 }
             }
         }
@@ -798,7 +799,8 @@ namespace Together {
             base.Update();
 
             if (IsServer) {
-                if (CreateCharacter() && nb.IsLocal) {
+                // 远端玩家同步实体在宿主侧持续发布，确保平滑纠偏或漏包帧仍按快照节奏广播，而不对普通 NPC 开 30Hz 写入
+                if (CreateCharacter() && (nb.IsLocal || nb.IsPlayer)) {
                     WriteBodyData();
                 }
             }
@@ -816,31 +818,12 @@ namespace Together {
             }
         }
 
-        // 静止态忽略小于 0.05 的位移抖动，与布娃娃肢体阈值一致
-        const float PoseStillSqr = 0.05f * 0.05f;
-        float _poseWriteAt;
-        bool _poseWasFast;
-        Vector2 _poseSent;
-        bool _poseSentHave;
-        Vector2 _poseShown;
-        bool _poseShownHave;
-
         internal void WriteBodyData() {
-            Vector2 liveVel = nb.rb != null ? nb.rb.velocity : Vector2.zero;
-            bool fast = ClientToServer_NetBodySyncPacket.PoseFast(nb.body.standing, nb.body.moveDir, liveVel);
-            float now = Time.unscaledTime;
-            // 起步/起跳首帧立即发布，防止 100ms 静止节流延迟首步响应
-            if (now >= _poseWriteAt || (fast && !_poseWasFast)) {
-                Vector2 p = nb.GetPosition();
-                if (fast || !_poseSentHave || (p - _poseSent).sqrMagnitude > PoseStillSqr) {
-                    _position.Value = p;
-                    _poseSent = p;
-                    _poseSentHave = true;
-                }
-                _velocity.Value = liveVel;
-                _poseWriteAt = now + (fast ? 0.035f : 0.1f);
-            }
-            _poseWasFast = fast;
+            if (nb == null || nb.body == null)
+                return;
+
+            _position.Value = nb.GetPosition();
+            _velocity.Value = nb.rb != null ? nb.rb.velocity : Vector2.zero;
 
             if (nb.IsBodyLocal()) {
                 _moveDir.Value = (SByteScalarVec2)nb.moveDir;
@@ -890,7 +873,7 @@ namespace Together {
             if (body == null)
                 return;
             // far remote players only keep the root the shift arrow reads.
-            Vector2 at = _position.Value;
+            Vector2 at = _standing.Value ? _position.InterpolatedValue : _position.Value;
             if (FarBody.Hold(nb, at))
                 return;
 
@@ -917,23 +900,17 @@ namespace Together {
                 }
 
                 if (Net.IsServer || SharedMain.PositionIsInSimulatedChunk(nb.position)) {
-                    // 推搡倒地后忽略在途的站立态快照，防止短暂把倒地角色拉回站立
+                    // 客户端推搡本地已先置倒地，RTT 窗口内到达的在途站立快照不得把目标硬拽回站立
                     bool holdShove = nb.ShovePoseHeld() && _standing.Value;
                     if (holdShove) {
                     } else if (nb.body.standing) {
-                        // 宿主侧权威模拟；客机仅在快照坐标变化时放置并保持报文速度，避免采样间隔间重力叠加
-                        if (!Net.IsServer) {
-                            Vector2 sample = _position.Value;
-                            Vector2 vel = _velocity.Value;
-                            if (!_poseShownHave || (_poseShown - sample).sqrMagnitude > 0.000001f) {
-                                nb.SetBodyPosition(sample);
-                                _poseShown = sample;
-                                _poseShownHave = true;
-                            }
-                            if (body.rb != null)
-                                body.rb.velocity = vel;
-                            EnemyMoveProbe.Note(this, EnemyMoveProbe.Interp, sample);
+                        if (!Net.IsServer && body.rb != null && body.rb.interpolation != RigidbodyInterpolation2D.None) {
+                            // Unity 刚体插值会与 LiteEntitySystem 的 _position.InterpolatedValue 互相冲突造成抖动
+                            body.rb.interpolation = RigidbodyInterpolation2D.None;
                         }
+                        Vector2 interp = _position.InterpolatedValue;
+                        nb.SetBodyPosition(interp);
+                        EnemyMoveProbe.Note(this, EnemyMoveProbe.Interp, interp);
                         body.ApplyReplicatedFacing(faceRight);
                     } else {
                         if (!KM.DistanceCheck(body.transform.position, _position.Value, 10)) {
@@ -2743,6 +2720,9 @@ namespace Together {
                         rb.rotation = angle;
                     }
                     shouldApplyAng = false;
+#if FULLGAME
+                    CeilingTurretHostSim.Repose(go);
+#endif
                 }
             }
         }
@@ -3036,7 +3016,7 @@ namespace Together {
                     gun.gasTime = -100f;
                     Body holder = gun.GetComponentInParent<Body>();
                     if ((holder == null || !holder.IsBodyLocal()) && prevChamber != RoundInChamber.None && gun.roundInChamber == RoundInChamber.None)
-                        GunScript_Fire_MultiplayerPatch.SpawnEjectedRound(gun, prevChamber);
+                        GunScript_Fire_MultiplayerPatch.EjectClearedChamber(gun, prevChamber);
                 } else if (item.TryGetComponent(out AmmoScript ammo)) {
                     ammo.rounds = rounds;
                 } else if (Net.IsClient && item.TryGetComponent(out NonDescriptCan nonDescCan)) {

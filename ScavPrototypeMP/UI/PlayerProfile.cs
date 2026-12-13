@@ -10,7 +10,7 @@ using UnityEngine;
 namespace Together;
 
 // Read-only view of a player's consent settings. Remote settings are asked for when the window opens.
-// 双模视图：安装 CUCoreLib 时打开 PlayerProfile.cclui.json；未安装时使用内置 IMGUI 窗口展示同一份档案数据。
+// 双模视图：安装 CUCoreLib 1.2.0+ 时打开 PlayerProfile.cclui.json；未安装或版本不匹配时使用内置 IMGUI 窗口展示同一份档案数据。
 public static class PlayerProfile {
     const string Msg = "together.profile";
     const string Layout = "PlayerProfile.cclui.json";
@@ -40,27 +40,24 @@ public static class PlayerProfile {
             return;
         Register();
         Close();
-        Type ui = PlayerRadial.CoreUi();
+        Type ui = CoreUiBridge.Ui;
         string json = ui != null ? LoadLayout(Layout) : null;
         if (ui != null && json != null) {
-            MethodInfo open = ui.GetMethod("Open", new[] { typeof(string), typeof(object) });
-            if (open != null) {
-                _screen = open.Invoke(null, new object[] { json, null });
-                if (_screen != null) {
-                    SetText("title", player.playerName ?? "");
-                    if (player.IsLocal || !Net.IsRunning) {
-                        SetText("waiting", "");
-                        ProfileConsent.FillView(ProfileConsent.SnapshotJson(), SetText);
-                        return;
-                    }
-                    SetText("waiting", Lang.Get("plrint_profile_waiting"));
-                    Ask(player);
+            _screen = CoreUiBridge.OpenScreen(json, null);
+            if (_screen != null) {
+                SetText("title", player.playerName ?? "");
+                if (player.IsLocal || !Net.IsRunning) {
+                    SetText("waiting", "");
+                    ProfileConsent.FillView(ProfileConsent.SnapshotJson(), SetText);
                     return;
                 }
+                SetText("waiting", Lang.Get("plrint_profile_waiting"));
+                Ask(player);
+                return;
             }
         }
 
-        // 未安装 CUCoreLib 或布局打开失败时无损降级至轻量 IMGUI 档案窗口
+        // 未安装或旧版 CUCoreLib 或布局打开失败时无损降级至轻量 IMGUI 档案窗口
         _fallbackOpen = true;
         _fallbackPlayer = player;
         _fallbackTitle = player.playerName ?? "";

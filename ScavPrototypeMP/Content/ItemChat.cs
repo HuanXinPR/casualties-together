@@ -239,25 +239,14 @@ internal static class ItemChat {
     }
 
     static System.Reflection.MethodInfo coreTryGetIcon;
-    static bool coreLooked;
-
-    // 轻量 AppDomain 反射查找可选 CUCoreLib 图标注册表，未安装 CUCoreLib 时静默返回 null
-    static Type FindOptionalType(string fullName) {
-        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) {
-            try {
-                var t = asm.GetType(fullName, false);
-                if (t != null) return t;
-            } catch {
-                // 忽略异常动态程序集，确保零前置环境不报错
-            }
-        }
-        return null;
-    }
+    static int coreGeneration = -1;
 
     static Sprite CoreLibIcon(string id) {
-        if (!coreLooked) {
-            coreLooked = true;
-            coreTryGetIcon = FindOptionalType("CUCoreLib.Registries.ItemRegistry")?.GetMethod("TryGetIcon", new[] { typeof(string), typeof(Sprite).MakeByRefType() });
+        int gen = CoreUiBridge.Generation;
+        if (coreGeneration != gen) {
+            coreGeneration = gen;
+            // 复用无皮肤 CoreUiBridge 按程序集加载代数与最高版本解析可选 CUCoreLib 图标注册表，未装时静默返回 null
+            coreTryGetIcon = CoreUiBridge.Type("CUCoreLib.Registries.ItemRegistry")?.GetMethod("TryGetIcon", new[] { typeof(string), typeof(Sprite).MakeByRefType() });
         }
         if (coreTryGetIcon == null) return null;
         var args = new object[] { id, null };
@@ -321,9 +310,34 @@ internal static class ItemChat {
     // Input v
 
     static bool guiCtrl;
-    internal static void TrackGuiCtrl(Event e) { if (e.isKey || e.isMouse) guiCtrl = e.control; }
-    internal static bool CtrlHeld => Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
-        || (Chat.CHAT_textbox_input_focused && guiCtrl);
+    static bool guiShift;
+    static bool guiAlt;
+    internal static void TrackGuiCtrl(Event e) {
+        if (e.isKey || e.isMouse) {
+            guiCtrl = e.control;
+            guiShift = e.shift;
+            guiAlt = e.alt;
+        }
+    }
+    internal static bool CtrlHeld {
+        get {
+            KeyCode key = KeyBinds.GetBind(CoopKeybinds.itemlink);
+            // 禁止 None 或左键 Mouse0 导致点击聊天栏外无法失焦，兜底回退 LeftControl
+            if (key == KeyCode.None || key == KeyCode.Mouse0)
+                key = KeyCode.LeftControl;
+            if (Input.GetKey(key))
+                return true;
+            if (!Chat.CHAT_textbox_input_focused)
+                return false;
+            if (key == KeyCode.LeftControl || key == KeyCode.RightControl)
+                return guiCtrl;
+            if (key == KeyCode.LeftShift || key == KeyCode.RightShift)
+                return guiShift;
+            if (key == KeyCode.LeftAlt || key == KeyCode.RightAlt)
+                return guiAlt;
+            return false;
+        }
+    }
 
     internal static Item HoveredItem() {
         var hits = UIUtil.GetEventSystemRaycastResults();

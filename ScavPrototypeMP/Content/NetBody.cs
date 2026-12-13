@@ -417,8 +417,6 @@ public class NetBody : MonoBehaviour {
     // scatter penalty: mood offset 0..-30, -1 / 5s out of range, +2 / 5s when back
     public float scatterMoodOffset = 0f;
     float scatterMoodTick;
-    internal bool handSwitched;
-    internal ushort handSwitchTick;
 
     void Awake() {
 
@@ -696,10 +694,7 @@ public class NetBody : MonoBehaviour {
     protected void LateUpdate() {
         HugSession.TickArms();
 
-        // consoleScript noclip writes carrier transform in Update - after FixedUpdate pin.
-        if (piggybacking_on != null && body != null) {
-            HandlePiggybackUpdate();
-        }
+        // 背负位姿对齐已在 FixedUpdate 中执行；若在 LateUpdate 重复调用会引发被背负玩家物理模拟明显减速（PR #125）
 
         if (!last_alive && !body.alive) { // because body is not losing its temperature when dead for some reason
             body.temperature = Mathf.Lerp(36.6f, WorldGeneration.world.ambientTemperature, Mathf.Clamp01((float)((Time.timeAsDouble - timeOfDeath) / 30.0)));
@@ -941,10 +936,23 @@ public class NetBody : MonoBehaviour {
 
 
     void OnDestroy() {
+        // 先解绑背负关系再清理字典，避免背负者销毁后被背负者因 Fake-Null 卡在零重力状态
+        try {
+            if (!ReferenceEquals(carrying_person, null)) {
+                carrying_person.StopPiggyback(true);
+            }
+            if (!ReferenceEquals(piggybacking_on, null)) {
+                StopPiggyback(true);
+            }
+        } catch (Exception e) {
+            if (log.verbose) log.warn("NetBody.OnDestroy StopPiggyback 异常已隔离: " + e.Message);
+        }
+
         // 优先执行全局实例表与玩家躯体字典清理，确保后续网络实体解绑抛异常时绝不残留失效 Body 引发每 0.1s NRE 刷屏
         all_instances.Remove(this);
         if (body != null) {
             ScavPlayer.BodyToPlayerDict.Remove(body);
+            RemoteLean.Forget(body);
         }
 
         if (MoodleManager.main != null && MoodleManager.main.body == body && Util.TryGetLocalBody(out var locbody)) { // fix nullreference if player disconnects
@@ -994,6 +1002,16 @@ public class NetBody : MonoBehaviour {
     internal bool healthConfirm;
     public ushort _lastHealthPacketReceiveTick = 0;
     public ushort _lastSyncPacketReceiveTick = 0;
+    internal bool _hasSyncPacket = false;
+    internal double _lastSyncPacketReceiveTime = 0;
+    internal double _netIgnoreUntil = 0;
+    internal double handSwitchUntil = 0;
+    internal bool _hasHostTarget;
+    internal Vector2 _hostTargetPos;
+    internal Vector2 _hostTargetVel;
+    // 切换主副手后在途旧移动包仍带旧手槽位，保留此状态供兼容路径与实时窗口共同防回弹
+    internal bool handSwitched;
+    internal ushort handSwitchTick;
     // standing snapshots from before the shove must not stand the body back up.
     internal double shoveHoldUntil;
     public void HoldPoseForShove() {
@@ -1001,26 +1019,26 @@ public class NetBody : MonoBehaviour {
         if (until > shoveHoldUntil)
             shoveHoldUntil = until;
     }
+    internal bool _remoteZeroGravity;
     public bool ShovePoseHeld() {
         return Time.realtimeSinceStartupAsDouble < shoveHoldUntil;
     }
     public void SetNetIgnoreTime(float additionaltime = 0f) {
+        // 改用实时时间忽略窗口而非把 _lastSyncPacketReceiveTick 推向未来，避免合法新包被误判为乱序旧包
+        double wait = additionaltime;
         if (Net.IsClient) {
-            var t = ClientMain.RTT_IN_SECONDS_with_margin;
-            if (IsPlayer && !plr.IsLocal) {
-                t += (float)plr.rtt_in_seconds_with_margin;
+            wait += ClientMain.RTT_IN_SECONDS_with_margin;
+            if (IsPlayer && plr != null && !plr.IsLocal) {
+                wait += plr.rtt_in_seconds_with_margin;
             }
-            additionaltime += t;
-        } else {
-            if (this.IsPlayer) {
-                additionaltime += (float)plr.rtt_in_seconds_with_margin;
-            }
+        } else if (IsPlayer && plr != null && !plr.IsLocal) {
+            wait += plr.rtt_in_seconds_with_margin;
+        } else if (wait <= 0) {
+            wait = 0.1;
         }
-        var newTick = (ushort)(Net.ServerTick + ((additionaltime) * Net.ServerEntitySendRate));
-        var seqDiff = LiteEntitySystem.Utils.SequenceDiff(newTick, _lastSyncPacketReceiveTick);
-        if (seqDiff <= 0) {
-        } else {
-            _lastSyncPacketReceiveTick = newTick;
+        double until = Time.realtimeSinceStartupAsDouble + wait;
+        if (until > _netIgnoreUntil) {
+            _netIgnoreUntil = until;
         }
     }
     public void SetNetHealthSyncIgnoreTime(float additionaltime = 0f) {
@@ -1575,26 +1593,20 @@ public class NetBody : MonoBehaviour {
     public Vector2 pos => (body.standing) ? ((Vector2)body.transform.position) : ((Vector2)body.limbs[(int)Body.LimbNum.UpTorso].transform.position);
 
     public void SetBodyPosition(Vector2 pos) {
+        _hasHostTarget = false;
         if (!body.standing) {
-
-            var rb = body.limbs[(int)Body.LimbNum.UpTorso].rb;
-
-            var l = new List<(Vector2, Rigidbody2D)>();
-            foreach (var limbe in body.limbs) {
-                l.Add((limbe.rb.position, limbe.rb));
+            Rigidbody2D rb = body.limbs[(int)Body.LimbNum.UpTorso].rb;
+            // 无分配平移全部布娃娃肢体，保持相对构型不撕裂
+            Vector2 diff = pos - rb.position;
+            for (int i = 0; i < body.limbs.Length; i++) {
+                Limb limb = body.limbs[i];
+                if (limb != null && limb.rb != null)
+                    limb.rb.position += diff;
             }
-
-            var diff = pos - rb.position;
-
-            //TODO try to use transform.position
-            rb.position = pos;
-
-            foreach (var joint in l) {
-                joint.Item2.position = (joint.Item1 + diff);
-            }
-
         } else {
             body.transform.position = pos;
+            if (body.rb != null)
+                body.rb.position = pos;
         }
     }
 
@@ -1688,11 +1700,25 @@ internal static class RevivePlace {
         if (!IsBodyLocal()) {
             //decay the input
 
-            if (Net.IsServer) {
-                var time_since_last_packet = (float)(Net.ServerTick - _lastSyncPacketReceiveTick) / (float)Net.ServerEntitySendRate;
-
-                if (time_since_last_packet > 0.055f) { // timing out, stop em
+            if (Net.IsServer && IsPlayer) {
+                // 使用实时时间戳判超时（原先 ServerTick 差值混入 RTT 会误把 moveDir 归零）
+                if (_hasSyncPacket && Time.realtimeSinceStartupAsDouble - _lastSyncPacketReceiveTime > 0.15) {
                     body.moveDir = Vector2.zero;
+                    _hasHostTarget = false;
+                } else if (_hasHostTarget && body.standing && piggybacking_on == null && body.rb != null
+                    && Time.realtimeSinceStartupAsDouble >= _netIgnoreUntil) {
+                    // 在 FixedUpdate 中先按速度前推目标点再平滑收敛漂移，避免收包间隔内产生反向橡皮筋减速
+                    _hostTargetPos += _hostTargetVel * Time.fixedDeltaTime;
+                    Vector2 err = _hostTargetPos - body.rb.position;
+                    if (err.sqrMagnitude > 6.25f) {
+                        SetBodyPosition(_hostTargetPos);
+                    } else if (err.sqrMagnitude > 0.0004f) {
+                        if (body.moveDir == Vector2.zero && _hostTargetVel.sqrMagnitude < 0.01f) {
+                            body.rb.MovePosition(Vector2.Lerp(body.rb.position, _hostTargetPos, 0.35f));
+                        } else {
+                            body.rb.velocity = _hostTargetVel + Vector2.ClampMagnitude(err * 6f, 4f);
+                        }
+                    }
                 }
             }
         } else {
@@ -1846,6 +1872,7 @@ internal static class RevivePlace {
     // stale client sync still has the ground position until the pickup packet lands
     public float piggybackStartedUnscaled;
     bool carryPoseAligned;
+    Vector2[] carryRootLimbPos;
 
     // charType: 0 experiment, 1 milky, 2 dune - milky sits lower half while carried
     public bool WantsMilkyCarrySit() {
@@ -2041,6 +2068,61 @@ internal static class RevivePlace {
 
     }
 
+    // 根刚体对齐背负者速度与位置后还原各肢体坐标，避免脱离同时保留肢体物理模拟
+    void FollowCarryRoot(Vector2 rootPos, Vector2 vel) {
+        if (body == null || body.rb == null)
+            return;
+        Limb[] limbs = body.limbs;
+        int n = limbs != null ? limbs.Length : 0;
+        if (carryRootLimbPos == null || carryRootLimbPos.Length < n)
+            carryRootLimbPos = new Vector2[n];
+        for (int i = 0; i < n; i++) {
+            Rigidbody2D limbRb = limbs[i] != null ? limbs[i].rb : null;
+            carryRootLimbPos[i] = limbRb != null ? limbRb.position : Vector2.zero;
+        }
+        body.rb.gravityScale = 0f;
+        body.rb.velocity = vel;
+        body.rb.angularVelocity = 0f;
+        body.rb.position = rootPos;
+        for (int i = 0; i < n; i++) {
+            if (limbs[i] == null || limbs[i].rb == null)
+                continue;
+            limbs[i].rb.position = carryRootLimbPos[i];
+        }
+    }
+
+    // 被背负时让根刚体关闭重力并匹配背负者速度，防止 FixedUpdate 重力持续累积无限向下动量（PR #125）
+    internal void MatchCarryRootVelocity() {
+        if (piggybacking_on == null || body == null || body.rb == null)
+            return;
+        Body carrier = piggybacking_on.body;
+        if (carrier == null || carrier.rb == null)
+            return;
+        body.rb.gravityScale = 0f;
+        body.rb.velocity = carrier.rb.velocity;
+        body.rb.angularVelocity = 0f;
+    }
+
+    // 补全包含未激活布娃娃肢体在内的双向碰撞忽略（生成期 Patches.cs 仅遍历已激活碰撞体）
+    static void SetCarryCollision(Body a, Body b, bool ignore) {
+        if (a == null || b == null)
+            return;
+        Collider2D[] ac = a.GetComponentsInChildren<Collider2D>(true);
+        Collider2D[] bc = b.GetComponentsInChildren<Collider2D>(true);
+        for (int i = 0; i < ac.Length; i++) {
+            Collider2D ca = ac[i];
+            if (ca == null || ca.isTrigger)
+                continue;
+            for (int j = 0; j < bc.Length; j++) {
+                Collider2D cb = bc[j];
+                if (cb == null || cb.isTrigger || cb == ca)
+                    continue;
+                if (Physics2D.GetIgnoreCollision(ca, cb) != ignore)
+                    Physics2D.IgnoreCollision(ca, cb, ignore);
+            }
+        }
+    }
+
 
 
     public bool CanBeCarriedBySomeone() {
@@ -2137,6 +2219,7 @@ internal static class RevivePlace {
             piggybacking_on = target;
             target.carrying_person = this;
             piggybackStartedUnscaled = Time.unscaledTime;
+            SetCarryCollision(body, target.body, true);
 
             // play climbing sound effect, maybe backpack is good enough
             //OG: PlayerCamera.PlayBackpackSound (but only the sound id)
@@ -2166,21 +2249,25 @@ internal static class RevivePlace {
         return false;
     }
     public bool StopPiggyback(bool isinternal = false) {
-        if (body != null && piggybacking_on != null) {
+        if (body != null && !ReferenceEquals(piggybacking_on, null)) {
 
             if (log.verbose) log.l($"{this} Stopped piggybacking {piggybacking_on}");
 
 
 
             var carrier = piggybacking_on;
+            // 解除背负时恢复重力缩放；玩家之间按 Patches.cs 约定始终忽略碰撞，此处不重新开启碰撞以防下背负后互相卡死
+            if (body.rb != null)
+                body.rb.gravityScale = 1f;
             carryPoseAligned = false;
-            piggybacking_on.carrying_person = null;
+            if (!ReferenceEquals(carrier, null) && ReferenceEquals(carrier.carrying_person, this))
+                carrier.carrying_person = null;
             piggybacking_on = null;
 
             body.ForceStand();
 
             // teleport to the carriers position, to not clip into walls
-            if (carrier) {
+            if (carrier && carrier.body != null) {
                 SetBodyPosition(carrier.body.transform.position);
             }
 

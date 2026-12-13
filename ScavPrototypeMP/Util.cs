@@ -1487,15 +1487,16 @@ public static class Util {
             if (world == null) {
                 return p;
             }
+            // 终局实验室出生标记固定，优先于存档出生点；重连玩家沿用各自存档不会走此分支
+            if (world.biomeDepth == 11) {
+                return LabSpawnPosition();
+            }
             // a point saved with this level replaces the generated landing.
             if (WorldSpawn.Applies(world)) {
                 return WorldSpawn.Pos;
             }
             if (world.biomeOverride == WorldGeneration.OverrideSceneType.Tutorial) {
                 return GameObject.Find("TUTORIALSPAWN").transform.position;
-            }
-            if (world.biomeDepth == 11) {
-                return GameObject.Find("ENDLABSPAWN").transform.position;
             }
             // ascent: the drill pod is built on this spot, then the body is lifted.
             // one point for the whole group, read from blocks so a missing collider cannot drop us into the floor.
@@ -1519,6 +1520,14 @@ public static class Util {
             log.error(e);
         }
         return p;
+    }
+
+    // Special/EndLab 子节点 ENDLABSPAWN 局部坐标为 (54, -10)，预制体根在原点，尚未生成时回退该世界坐标
+    public static Vector2 LabSpawnPosition() {
+        GameObject marker = GameObject.Find("ENDLABSPAWN");
+        if (marker != null)
+            return marker.transform.position;
+        return new Vector2(54f, -10f);
     }
 
     static Vector2 DebugMapSpawn(WorldGeneration world, float x, Body body) {

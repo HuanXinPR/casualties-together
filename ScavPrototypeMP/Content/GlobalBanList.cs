@@ -11,7 +11,7 @@ public class GlobalBanList : CasualtiesTogetherSingleton {
     public static bool IsLocalBanned() {
         if (!KSteam.Loaded)
             return false;
-        return KnownPersons.IsSteamUserBanned(KSteam.GetLocalUserSteamID().m_SteamID);
+        return KnownPersons.IsSteamUserBanned(KSteam.GetLocalUserSteamID().m_SteamID, true);
     }
 
     public static bool IsHostPublicLobby() {

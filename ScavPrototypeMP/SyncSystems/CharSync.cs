@@ -42,14 +42,6 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         return !this.standing && !this.is_piggyback;
     }
 
-    // a jump in place keeps standing and a zero move key. speed is what makes that the fast path.
-    // 1.5 is above idle drift and below a real step or hop.
-    internal static bool PoseFast(bool standing, Vector2 moveDir, Vector2 velocity) {
-        if (!standing || moveDir.sqrMagnitude >= 0.0001f)
-            return true;
-        return velocity.sqrMagnitude >= 1.5f * 1.5f;
-    }
-
     public ClientToServer_NetBodySyncPacket(NetBody pb) {
 
         WritePiggyback(pb);
@@ -77,7 +69,7 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
             }
         }
 
-        Tick = Net.ServerTick;
+        Tick = ClientMain.NextSyncSeq();
     }
 
 
@@ -88,6 +80,7 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         bool alreadyCarried = nb.piggybacking_on != null;
         // the crate hit already put them down. this packet was built while they were still standing.
         bool keepCrateRagdoll = this.standing && PlayerFallCrate.RecentlyHurt(body);
+        // 推搡预测窗口内忽略在途站立包，避免把刚被推倒的玩家硬拽回站立
         bool keepShove = this.standing && nb.ShovePoseHeld();
         {
             // a packet still in flight from the ground must not stand them up or clear the carry
@@ -135,9 +128,16 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
             WritePiggyback(nb);
         }
 
+        Vector2 targetvel = (Vector2)this.velocity;
+
         if (nb.piggybacking_on == null && !keepCrateRagdoll && !keepShove) {
-            // every packet places the body, then the velocity below carries it until the next one.
-            nb.SetBodyPosition(this.pos);
+            if (Net.IsServer && nb.IsPlayer && !nb.IsBodyLocal() && body.standing && (this.pos - (Vector2)body.transform.position).sqrMagnitude <= 6.25f) {
+                nb._hostTargetPos = this.pos;
+                nb._hostTargetVel = targetvel;
+                nb._hasHostTarget = true; // 站立小幅漂移移至 FixedUpdate 平滑，避免帧中直接瞬移 rb.position 引发抖动
+            } else {
+                nb.SetBodyPosition(this.pos);
+            }
 
             if (body.IsBodyLocal() && body.alive) {
                 ConsoleScript.instance.noClipPos = this.pos;
@@ -153,8 +153,13 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
             body.targetLookPos = this.targetLookPos;
         body.ApplyReplicatedFacing(isRight);
         body.crouching = this.crouching;
-        // 服务端若刚收到可靠的 SwitchHands RPC，忽略早于该切换 Tick 的旧常规移动快照，避免主副手短暂回弹
-        if (!nb.handSwitched || LiteEntitySystem.Utils.SequenceDiff(Tick, nb.handSwitchTick) > 0) {
+        // 切换主副手后的在途旧移动包仍携带切换前手槽位，等待回声一致或超过 RTT 窗口再恢复写入
+        if (nb.handSwitched) {
+            if (offHand == (body.handSlot != 0) || Time.realtimeSinceStartupAsDouble >= nb.handSwitchUntil) {
+                nb.handSwitched = false;
+                body.handSlot = offHand ? 1 : 0;
+            }
+        } else {
             body.handSlot = offHand ? 1 : 0;
         }
 
@@ -162,8 +167,6 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         if (body.conscious) {
             body.moveDir = moveDir;
         }
-
-        Vector2 targetvel = (Vector2)this.velocity;
 
         // setVelocity writes every limb. doing that while carried cancels the ragdoll flop and yanks them off the chest.
         // a standing packet's velocity is ~0 and would cancel the fall that just ragdolled them.
@@ -183,7 +186,7 @@ public partial struct ClientToServer_NetBodySyncPacket : INetSerializeByMemcpy {
         }
 
 
-        if (Net.IsServer && !keepShove) {
+        if (Net.IsServer) {
             nb.syncBody.WriteBodyData();
         }
 
@@ -230,6 +233,11 @@ static class RemoteLean {
     }
 
     static readonly Dictionary<int, Sample> Map = new Dictionary<int, Sample>();
+
+    internal static void Forget(Body body) {
+        if (body != null)
+            Map.Remove(body.GetInstanceID());
+    }
 
     public static void Note(Body body, Vector2 packetVel) {
         if (body == null || body.IsBodyLocal() || !body.standing)
@@ -281,6 +289,23 @@ static class Body_FixedUpdate_RemoteLean {
         if (!Net.IsRunning)
             return;
         RemoteLean.Step(__instance);
+        if (__instance.TryGetNetBody(out NetBody nb)) {
+            bool remoteStandingZeroG = !Net.IsServer && !__instance.IsBodyLocal() && __instance.standing
+                && __instance.rb != null && nb.syncBody != null && !nb.ShovePoseHeld();
+            if (remoteStandingZeroG) {
+                __instance.rb.gravityScale = 0f;
+                __instance.rb.velocity = nb.syncBody._velocity.Value;
+                nb._remoteZeroGravity = true;
+            } else if (nb._remoteZeroGravity) {
+                // 退出客机站立同步（如倒地昏迷、推搡或房主迁移升为主机）时立即恢复重力，防止残留 gravityScale == 0
+                nb._remoteZeroGravity = false;
+                if (__instance.rb != null && nb.piggybacking_on == null) {
+                    __instance.rb.gravityScale = 1f;
+                }
+            }
+            // 背负时 currentClimbable 为空且 grounded 为 false，每帧 FixedUpdate 都会累加重力速度，需对齐背负者速度
+            nb.MatchCarryRootVelocity();
+        }
     }
 }
 

@@ -723,17 +723,16 @@ public static class ProfileConsent {
     static void OpenDialog() {
         CloseScreen();
         _fallbackOpen = false;
-        Type ui = PlayerRadial.CoreUi();
+        Type ui = CoreUiBridge.Ui;
         string json = ui != null ? LoadLayout() : null;
         if (ui == null || json == null) {
-            // 无 CUCoreLib 时直接切换轻量 IMGUI 弹窗，零报错
+            // 未安装或旧版 CUCoreLib 时直接切换轻量 IMGUI 弹窗，静默降级零报错
             _fallbackOpen = true;
             _fallbackFocus = true;
             return;
         }
-        MethodInfo open = ui.GetMethod("Open", new[] { typeof(string), typeof(object) });
         _confirmed = false;
-        _screen = open?.Invoke(null, new object[] { json, _host });
+        _screen = CoreUiBridge.OpenScreen(json, _host);
         if (_screen == null) {
             _fallbackOpen = true;
             _fallbackFocus = true;

@@ -458,6 +458,7 @@
   "casualtiestogether_gameset_casualtiestogether_woundview": "МП: панель здоровья другого",
   "casualtiestogether_gameset_casualtiestogether_inventory": "МП: инвентарь другого",
   "casualtiestogether_gameset_casualtiestogether_showplrs": "МП: показать игроков",
+  "casualtiestogether_gameset_casualtiestogether_itemlink": "МП: показать предмет в чате",
   "casualtiestogether_discord_joinrequest": "Запрос присоединения Discord",
   "casualtiestogether_discord_joinrequesttext": "{0} хочет присоединиться к вашей игре.",
   "casualtiestogether_discord_joinallow": "Разрешить",

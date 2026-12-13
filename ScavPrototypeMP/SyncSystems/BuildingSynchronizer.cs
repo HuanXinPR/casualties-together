@@ -342,6 +342,10 @@ public class OnWillRenderObject_ForceForMPComponent : MonoBehaviour {
             TickTrader(trader);
             return;
         }
+        if (target is StalactiteDropper drop) {
+            StalactiteDropMp.Tick(drop);
+            return;
+        }
         if (Net.IsClient) {
             if (target is GunmineScript gun) {
                 TrapClaim.TickClientGun(gun);
@@ -516,6 +520,8 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
 
     void OnEnable() {
         NoteAlive();
+        ApplyWidth();
+        CullWorld.NoteClimbable(gameObject);
         // cull parks with SetActive(false); keep Climbable out of allClimbables while inactive.
         Climbable climb = GetComponent<Climbable>();
         if (climb == null)
@@ -672,7 +678,13 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
                 return;
             }
             if (is_mushroomrope_or_sandvine) {
-                GetComponent<SpriteRenderer>().size = new Vector2(2.5f, value);
+                SpriteRenderer spr = GetComponent<SpriteRenderer>();
+                if (spr == null)
+                    return;
+                float w = !float.IsNaN(_pinSizeX) ? _pinSizeX : spr.size.x;
+                if (w < 0.05f)
+                    w = 2.5f;
+                spr.size = new Vector2(w, value);
             }
             if (is_climbingropeextended || is_spicevine) {
                 // spicevine is a fixed plant mesh - flip via localScale only
@@ -681,6 +693,53 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
     }
 
     bool isPointless = false;
+    float _pinScaleX = float.NaN;
+    float _pinSizeX = float.NaN;
+
+    // 锁定主机首次生成的水平缩放与贴图宽度，防止剔除唤醒或重同步时被预制体默认宽度覆盖
+    internal void CaptureWidth() {
+        if (!float.IsNaN(_pinScaleX))
+            return;
+        float sizeX = 0f;
+        SpriteRenderer spr = GetComponent<SpriteRenderer>();
+        if (spr != null)
+            sizeX = spr.size.x;
+        PinWidth(spritescale.x, sizeX);
+    }
+
+    internal void PinWidth(float scaleX, float sizeX) {
+        if (float.IsNaN(_pinScaleX) && Mathf.Abs(scaleX) > 0.01f)
+            _pinScaleX = scaleX;
+        if (float.IsNaN(_pinSizeX) && sizeX > 0.05f)
+            _pinSizeX = sizeX;
+        ApplyWidth();
+    }
+
+    internal float PinnedScaleX => float.IsNaN(_pinScaleX) ? spritescale.x : _pinScaleX;
+    internal float PinnedSizeX => float.IsNaN(_pinSizeX) ? 0f : _pinSizeX;
+
+    internal void ApplyWidth() {
+        if (float.IsNaN(_pinScaleX))
+            return;
+        if (is_climbingropeextended) {
+            if (transform.childCount > 0) {
+                Transform child = transform.GetChild(0);
+                Vector3 childScale = child.localScale;
+                childScale.x = _pinScaleX;
+                child.localScale = childScale;
+            }
+        } else {
+            Vector3 scale = transform.localScale;
+            scale.x = _pinScaleX;
+            transform.localScale = scale;
+        }
+        if (float.IsNaN(_pinSizeX))
+            return;
+        SpriteRenderer spr = GetComponent<SpriteRenderer>();
+        if (spr == null)
+            return;
+        spr.size = new Vector2(_pinSizeX, spr.size.y);
+    }
     public bool announce_reliable = true;
     internal readonly HashSet<ScavPlayer> _told = new();
     GameObject _capTop;
@@ -856,8 +915,12 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         writer.Put(build.id, true);
         writer.Put(climbable.points.ToArray());
         writer.Put((float)climbable.downwardsVelocity);
-        writer.Put(rope.spritescale);
+        rope.CaptureWidth();
+        Vector2 scale = rope.spritescale;
+        scale.x = rope.PinnedScaleX;
+        writer.Put(scale);
         writer.Put(rope.spritey);
+        writer.Put(rope.PinnedSizeX);
         Net.Server_SendToClients(
             reliable ? DeliveryMethod.ReliableUnordered : DeliveryMethod.Unreliable,
             writer,
@@ -951,6 +1014,9 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         reader.Get(out float downwardsVelocity);
         reader.Get(out Vector2 scale);
         reader.Get(out float spritey);
+        float sizeX = 0f;
+        if (!reader.EndOfData)
+            reader.Get(out sizeX);
 
         var rope = FindNear(rope_pos, rope_resourceid);
         if (rope == null) {
@@ -976,6 +1042,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
             rope.gameObject.SetActive(true);
         rope.spritescale = scale;
         rope.spritey = spritey;
+        rope.PinWidth(scale.x, sizeX);
         climbable.points = new List<Vector2>(newpoints);
         climbable.downwardsVelocity = downwardsVelocity;
 
@@ -991,6 +1058,7 @@ public class TrackerClimbableEntity : BaseSpecialStaticEntityTracker {
         }
 
         climbable.CalculateTotalLength();
+        CullWorld.NoteClimbable(rope.gameObject);
         rope.EnsureCaps();
         SweepOrphanDecorations(false);
     }
@@ -2420,11 +2488,15 @@ static class SpiderHandler_Update_ClientOff {
     static void TryClientThreatSound(SpiderHandler spider) {
         if (spider == null || spider.attackSounds == null || spider.attackSounds.Count == 0)
             return;
-        Body local = PlayerCamera.main != null ? PlayerCamera.main.body : null;
+        Body local = Util.GetLocalBodyNullable();
         if (local == null || !local.alive)
             return;
+        // 仅当主机同步的蜘蛛追击目标落在本地玩家附近（64 单位内）且在视距内时才播放威胁音效
+        if (!spider.TryGetComponent(out SyncInfoGameObjectTracker aim) || aim.syncInfo == null
+            || !KM.DistanceCheck(local.GetPosition(), aim.syncInfo.spider_target.Value, 64))
+            return;
         float see = spider.seeDistance > 0.1f ? spider.seeDistance : 8f;
-        if (((Vector2)local.transform.position - (Vector2)spider.transform.position).sqrMagnitude > see * see)
+        if (!KM.DistanceCheck(local, spider, see))
             return;
         int id = spider.GetInstanceID();
         float now = Time.unscaledTime;

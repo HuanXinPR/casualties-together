@@ -458,6 +458,7 @@
   "casualtiestogether_gameset_casualtiestogether_woundview": "MP Another's Healthpanel",
   "casualtiestogether_gameset_casualtiestogether_inventory": "MP Another's Inventory",
   "casualtiestogether_gameset_casualtiestogether_showplrs": "MP Show players",
+  "casualtiestogether_gameset_casualtiestogether_itemlink": "MP Display item in chat",
   "casualtiestogether_discord_joinrequest": "Discord Join Request",
   "casualtiestogether_discord_joinrequesttext": "{0} wants to join your game.",
   "casualtiestogether_discord_joinallow": "Allow",

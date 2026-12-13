@@ -361,7 +361,12 @@ public static class Limb_Update_Tick {
         MethodInfo owed = AccessTools.Method(typeof(SlowTick), nameof(SlowTick.Delta));
         MethodInfo setFloat = AccessTools.Method(typeof(Material), nameof(Material.SetFloat), new[] { typeof(string), typeof(float) });
         MethodInfo setCached = AccessTools.Method(typeof(Limb_Update_Tick), nameof(SetFloat));
-        foreach (CodeInstruction code in instructions) {
+#if FULLGAME
+        IEnumerable<CodeInstruction> source = CutsceneHold.Release(instructions, CutsceneHold.LimbMethod);
+#else
+        IEnumerable<CodeInstruction> source = instructions;
+#endif
+        foreach (CodeInstruction code in source) {
             if (code.Calls(delta))
                 yield return CrystalSeptic_Update_Tick.KeepTarget(code, owed);
             else if (code.Calls(setFloat))
@@ -371,6 +376,87 @@ public static class Limb_Update_Tick {
         }
     }
 }
+
+#if FULLGAME
+// WorldGeneration.cutsceneActive 仅在 Fullgame 中存在且为全局单 bool；
+// 联机下若主机进入结局或脑死过场导致该标记滞留，原版逻辑会冻结主机模拟的全部 Body/Limb。
+// 声明为 public 以满足 Transpiler 注入 Assembly-CSharp 的跨程序集 DMD 调用权限要求。
+public static class CutsceneHold {
+    internal static readonly MethodInfo BodyMethod = AccessTools.Method(typeof(CutsceneHold), nameof(HoldsBody));
+    internal static readonly MethodInfo LimbMethod = AccessTools.Method(typeof(CutsceneHold), nameof(HoldsLimb));
+
+    static readonly FieldInfo Flag = AccessTools.Field(typeof(WorldGeneration), "cutsceneActive");
+
+    // 单机保留原版全局暂停；联机仅对当前本地摄像机角色在过场文本存在或禁移时生效
+    public static bool HoldsBody(Body body) {
+        WorldGeneration world = WorldGeneration.world;
+        if (world == null || !world.cutsceneActive)
+            return false;
+        if (!Net.IsRunning)
+            return true;
+        PlayerCamera cam = PlayerCamera.main;
+        if (cam == null || body == null || cam.body != body)
+            return false;
+        if (ScrollableText.textExists)
+            return true;
+        return body.forceNoMovement;
+    }
+
+    public static bool HoldsLimb(Limb limb) {
+        return HoldsBody(limb != null ? limb.body : null);
+    }
+
+    internal static IEnumerable<CodeInstruction> Release(IEnumerable<CodeInstruction> instructions, MethodInfo holds) {
+        foreach (CodeInstruction code in instructions) {
+            if (Flag != null && code.opcode == OpCodes.Ldfld && code.operand is FieldInfo field && field == Flag) {
+                CodeInstruction pop = new CodeInstruction(OpCodes.Pop);
+                pop.labels.AddRange(code.labels);
+                pop.blocks.AddRange(code.blocks);
+                yield return pop;
+                yield return new CodeInstruction(OpCodes.Ldarg_0);
+                yield return new CodeInstruction(OpCodes.Call, holds);
+            } else {
+                yield return code;
+            }
+        }
+    }
+}
+
+[HarmonyPatch(typeof(Body), "HandleBody")]
+static class Body_HandleBody_CutsceneHold {
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        return CutsceneHold.Release(instructions, CutsceneHold.BodyMethod);
+    }
+}
+
+[HarmonyPatch(typeof(Body), "HandleBodyTemperature")]
+static class Body_HandleBodyTemperature_CutsceneHold {
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        return CutsceneHold.Release(instructions, CutsceneHold.BodyMethod);
+    }
+}
+
+[HarmonyPatch(typeof(Body), "HandlePeriodicChecks")]
+static class Body_HandlePeriodicChecks_CutsceneHold {
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        return CutsceneHold.Release(instructions, CutsceneHold.BodyMethod);
+    }
+}
+
+[HarmonyPatch(typeof(Body), "HandleVariableUpdates")]
+static class Body_HandleVariableUpdates_CutsceneHold {
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        return CutsceneHold.Release(instructions, CutsceneHold.BodyMethod);
+    }
+}
+
+[HarmonyPatch(typeof(Body), "HandleRadiationSickness")]
+static class Body_HandleRadiationSickness_CutsceneHold {
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        return CutsceneHold.Release(instructions, CutsceneHold.BodyMethod);
+    }
+}
+#endif
 
 [HarmonyPatch(typeof(CrystalSeptic), "Update")]
 static class CrystalSeptic_Update_Tick {

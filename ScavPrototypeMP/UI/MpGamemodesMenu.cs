@@ -11,7 +11,7 @@ using UnityEngine.UI;
 
 namespace Together;
 
-// 双模模式/地图选择器：检测到 CUCoreLib 时启用 .cclui.json 菜单；未安装时安全跳过，不锁死原版模式选择界面。
+// 双模模式/地图选择器：检测到 CUCoreLib 1.2.0+ 时启用 .cclui.json 菜单；未安装或版本不匹配时安全跳过，不锁死原版模式选择界面。
 public static class MpGamemodesMenu {
     public static string Selected { get; private set; }
     public static string SelectedMap { get; private set; }
@@ -49,12 +49,10 @@ public static class MpGamemodesMenu {
             return;
         if (ScreenIsOpen())
             return;
-        Type ui = PlayerRadial.CoreUi();
         string json = LoadLayout("MpGamemodes.cclui.json");
-        if (ui == null || json == null)
+        if (CoreUiBridge.Ui == null || json == null)
             return;
-        MethodInfo open = ui.GetMethod("Open", new[] { typeof(string), typeof(object) });
-        _screen = open?.Invoke(null, new object[] { json, _host });
+        _screen = CoreUiBridge.OpenScreen(json, _host);
         if (_screen == null)
             return;
         SetText("title", Lang.Get("mmct_gamemodes_title"));
@@ -197,12 +195,10 @@ public static class MpGamemodesMenu {
     static void OpenMaps(string gamemode) {
         if (!PlayerRadial.IsAvailable)
             return;
-        Type ui = PlayerRadial.CoreUi();
         string json = LoadLayout("MpGamemodeMaps.cclui.json");
-        if (ui == null || json == null)
+        if (CoreUiBridge.Ui == null || json == null)
             return;
-        MethodInfo open = ui.GetMethod("Open", new[] { typeof(string), typeof(object) });
-        _screen = open?.Invoke(null, new object[] { json, _maps });
+        _screen = CoreUiBridge.OpenScreen(json, _maps);
         if (_screen == null)
             return;
         _officialOpen = true;

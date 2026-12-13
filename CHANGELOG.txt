@@ -8,6 +8,19 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
 
 
+ --- 5.5.8 (Patched) --- 13.12.2026 --- Upstream v5.5.8 + PR #124/#125 Sync & CUCoreLib 1.2.0+ Dual-Mode Bridge --- 
+- Upstream v5.5.8 + PR #124/#125 Synchronization (wire-compatible with 1.0.2_MPv5.5.8)
+	Reworked v4 movement sync & smoothing (client monotonic sync sequence, real-time ignore window, host FixedUpdate drift easing, interpolated standing position with rb.interpolation disabled on clients, and 0.7f velocity lerp) to fix severe movement jitter
+	Fixed gun shell ejection for cleared chambers and semi/auto remote firing, plus gunshot audio falloff tuning and null-safe Sound.Play2
+	Fixed EndLab (biomeDepth == 11) spawn coordinates (LabSpawnPosition) and cutscene flag holding (CutsceneHold) without breaking Demo builds
+	Fixed wide climbable/vine culling & fixed collider widths, ceiling turret angle/repose sync, stalactite drop server tick, and destroyed-key cleanup in ObjectSync
+	Fixed piggyback infinite momentum buildup and physics slowdown (MatchCarryRootVelocity, SetCarryCollision, restored gravityScale on dismount) and updated casualtiestogether-d.bin
+	Added rebindable chat item link keybind (CoopKeybinds.itemlink, default LeftControl; PR #124) and forced local global-ban lookup
+- Patched Branch Hardening & Retained Fixes
+	Added skin-free CoreUiBridge to support CUCoreLib 1.2.0+ (new assembly names/namespaces and Open overloads) while keeping zero mandatory CUCoreLib dependency and lossless IMGUI fallback
+	Kept built-in Skins omitted and privileged/dev SteamID bypasses disabled; preserved all local guards, Fullgame/Demo compilation isolation, and full 790-key EN / es-ES / ko-KR / ru-RU / zh-CN / zh-TW localization
+
+
  --- 5.5.7 (Patched) --- 08.12.2026 --- Upstream v5.5.7 Sync, Dual-Mode UI & Headless Support --- 
 - Upstream v5.5.7 Synchronization (wire-compatible with 1.0.2_MPv5.5.7)
 	Updated LiteEntitySystem.dll (167,936 B) and switched SyncInfo._rotation to SyncVar<ByteAngle> for tighter rotation bandwidth

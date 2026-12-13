@@ -9,7 +9,7 @@ using UnityEngine.UI;
 namespace Together;
 
 // Wedge ring that replaced the player interaction grid. Slices keep the old action rules.
-// 双模自适应：检测到 CUCoreLib 时启用新版轮盘；未安装时 IsAvailable 为 false，由 UIBullshit 无缝回退经典 IMGUI 菜单。
+// 双模自适应：检测到 CUCoreLib 1.2.0+ 时启用新版轮盘；未安装或版本不匹配时 IsAvailable 为 false，由 UIBullshit 无损回退经典 IMGUI 菜单。
 public class PlayerRadial {
     const string Layout = "PlayerRadial.cclui.json";
     const float ScreenMargin = 210f;
@@ -20,8 +20,6 @@ public class PlayerRadial {
 
     static readonly PlayerRadial Host = new PlayerRadial();
     static object _screen;
-    static bool _checkedCoreUi;
-    static Type _ui;
     static Sprite _hover;
     static int _actedFrame = -1;
     static int _openFrame = -1;
@@ -32,7 +30,7 @@ public class PlayerRadial {
     static Vector3 _pinWorld;
     static bool _pinned;
 
-    public static bool IsAvailable => CoreUi() != null;
+    public static bool IsAvailable => CoreUiBridge.Ui != null;
     public static bool IsScreenActive => _screen != null;
     public static bool OpenFailed { get; private set; }
     public static bool PointerOver => !string.IsNullOrEmpty(WedgeSlice.Hovered);
@@ -49,23 +47,16 @@ public class PlayerRadial {
         OpenFailed = false;
         _closing = false;
         _openFrame = Time.frameCount;
-        Type ui = CoreUi();
-        if (ui == null) {
-            OpenFailed = true;
-            return;
-        }
         string json = LoadLayout();
         if (json == null) {
             OpenFailed = true;
             return;
         }
-        try {
-            MethodInfo open = ui.GetMethod("Open", new[] { typeof(string), typeof(object) });
-            _screen = open?.Invoke(null, new object[] { json, Host });
-        } catch (Exception e) {
-            log.warn("PlayerRadial.Open failed, falling back to IMGUI: " + e.Message);
-            _screen = null;
+        if (CoreUiBridge.Ui == null) {
+            OpenFailed = true;
+            return;
         }
+        _screen = CoreUiBridge.OpenScreen(json, Host);
         if (_screen == null) {
             OpenFailed = true;
             return;
@@ -128,8 +119,8 @@ public class PlayerRadial {
     }
 
     internal static void ConsumeEscape() {
-        Type ui = CoreUi();
-        FieldInfo frame = ui?.GetField("lastEscapeFrame", BindingFlags.NonPublic | BindingFlags.Static);
+        Type ui = CoreUiBridge.Ui;
+        FieldInfo frame = ui?.GetField("lastEscapeFrame", BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Public);
         frame?.SetValue(null, Time.frameCount);
     }
 
@@ -530,27 +521,6 @@ public class PlayerRadial {
             using (var reader = new StreamReader(stream))
                 return reader.ReadToEnd();
         }
-    }
-
-    internal static Type CoreUi() {
-        if (_checkedCoreUi)
-            return _ui;
-        _checkedCoreUi = true;
-        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
-            try {
-                if (assembly.GetName().Name == "CUCoreLib") {
-                    Type candidate = assembly.GetType("CUCoreLib.Helpers.CUCoreUI", false);
-                    // 仅当存在带 Open(string, object) 入口的 CUCoreUI 版本时才启用新版 UI，兼容旧版 CUCoreLib 1.0.x 无损回退 IMGUI
-                    if (candidate != null && candidate.GetMethod("Open", new[] { typeof(string), typeof(object) }) != null) {
-                        _ui = candidate;
-                        return _ui;
-                    }
-                }
-            } catch {
-                // 忽略异常动态程序集，零前置环境下静默返回 null
-            }
-        }
-        return null;
     }
 
     static GameObject GetObject(string id) {

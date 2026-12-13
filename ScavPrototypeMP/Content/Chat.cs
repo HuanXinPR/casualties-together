@@ -333,7 +333,7 @@ public class Chat : CasualtiesTogetherSingleton {
 
         var guiEv = Event.current;
         ItemChat.TrackGuiCtrl(guiEv);
-        if (CHAT_textbox_input_focused && guiEv.type == EventType.MouseDown && guiEv.button == 0 && guiEv.control) {
+        if (CHAT_textbox_input_focused && guiEv.type == EventType.MouseDown && guiEv.button == 0 && ItemChat.CtrlHeld) {
             if (LinkHovered()) guiEv.Use();
         }
 
@@ -442,7 +442,7 @@ public class Chat : CasualtiesTogetherSingleton {
                         te.MoveTextEnd();
                         _chatinput_changed = true;
                     }
-                    if (ev.type == EventType.MouseDown && ev.button == 0 && ev.control) {
+                    if (ev.type == EventType.MouseDown && ev.button == 0 && ItemChat.CtrlHeld) {
                         ev.Use();
                     } else if (ev.type == EventType.KeyDown && ev.keyCode == KeyCode.Backspace) {
                         var te = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
@@ -499,9 +499,9 @@ public class Chat : CasualtiesTogetherSingleton {
 
 
                 if (CHAT_textbox_input_focused) {
-                    // Unity IMGUI 文本框点击框外世界或 uGUI 时不会自动失焦，显式检测框外点击以解除全键盘输入锁死（排除 Ctrl+左键物品链接）
+                    // Unity IMGUI 文本框点击框外世界或 uGUI 时不会自动失焦，显式检测框外点击以解除全键盘输入锁死（排除物品链接按键+左键）
                     if (Event.current.type == EventType.MouseDown
-                        && !Event.current.control
+                        && !ItemChat.CtrlHeld
                         && !chatinputrect.Contains(Event.current.mousePosition)
                         && (scrollbar_area == null || !scrollbar_area.Value.Contains(Event.current.mousePosition))) {
                         CHATforceinputfocus = false;
