@@ -260,7 +260,7 @@ internal static class ItemChat {
 
     // `[Name (xx%)]` for chat history
     internal static string Render(string msg, List<Link> links = null) {
-        if (msg.IndexOf(Open) < 0) return msg;
+        if (!msg.Contains(Open)) return msg;
         var sb = new StringBuilder();
         int last = 0;
         foreach (Match m in TokenRe.Matches(msg)) {
@@ -284,10 +284,10 @@ internal static class ItemChat {
         return sb.Append(msg, last, msg.Length - last).ToString();
     }
 
-    internal static int VisibleLength(string msg) => msg.IndexOf(Open) < 0 ? msg.Length : TokenRe.Replace(msg, "#").Length;
+    internal static int VisibleLength(string msg) => !msg.Contains(Open) ? msg.Length : TokenRe.Replace(msg, "#").Length;
 
     internal static string DistortAround(string msg, Func<string, string> distort) {
-        if (msg.IndexOf(Open) < 0) return distort(msg);
+        if (!msg.Contains(Open)) return distort(msg);
         var sb = new StringBuilder();
         int last = 0;
         foreach (Match m in TokenRe.Matches(msg)) {
@@ -300,7 +300,7 @@ internal static class ItemChat {
     }
 
     internal static string Restore(string original, string distorted) {
-        if (distorted.Length != original.Length || original.IndexOf(Open) < 0) return distorted;
+        if (distorted.Length != original.Length || !original.Contains(Open)) return distorted;
         var sb = new StringBuilder(distorted);
         foreach (Match m in TokenRe.Matches(original))
             for (int i = m.Index; i < m.Index + m.Length; i++) sb[i] = original[i];

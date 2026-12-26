@@ -44,7 +44,7 @@ internal sealed class NameFilterMatcher {
         var strong = new List<string>();
         var weak = new List<string>();
         foreach (string t in _blocked) {
-            (all.IndexOf(t, StringComparison.Ordinal) >= 0 ? weak : strong).Add(t);
+            (all.Contains(t, StringComparison.Ordinal) ? weak : strong).Add(t);
         }
         _strong = strong.ToArray();
         _weak = weak.ToArray();
@@ -74,7 +74,7 @@ internal sealed class NameFilterMatcher {
 
         // phrases are multi word on purpose so they still match across spaces
         foreach (string p in _phrases) {
-            if (p.Length > 0 && joined.IndexOf(p, StringComparison.Ordinal) >= 0) {
+            if (p.Length > 0 && joined.Contains(p, StringComparison.Ordinal)) {
                 return true;
             }
         }
@@ -123,7 +123,7 @@ internal sealed class NameFilterMatcher {
         }
         bool hasWeak = false;
         foreach (string t in _weak) {
-            if (tok.IndexOf(t, StringComparison.Ordinal) >= 0) {
+            if (tok.Contains(t, StringComparison.Ordinal)) {
                 hasWeak = true;
                 break;
             }

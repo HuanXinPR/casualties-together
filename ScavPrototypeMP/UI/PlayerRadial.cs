@@ -472,27 +472,11 @@ public class PlayerRadial {
     static void EnsureHover() {
         if (_hover != null)
             return;
-        _hover = LoadSprite("radialWedgeHover.png");
-    }
-
-    internal static Stream OpenEmbeddedUiResource(string name) {
-        Assembly asm = Assembly.GetExecutingAssembly();
-        Stream direct = asm.GetManifestResourceStream(name);
-        if (direct != null)
-            return direct;
-        Stream prefixed = asm.GetManifestResourceStream(CoopModAssets.AssetsPrefix + "ui." + name);
-        if (prefixed != null)
-            return prefixed;
-        string suffix = "." + name;
-        foreach (string res in asm.GetManifestResourceNames()) {
-            if (res.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                return asm.GetManifestResourceStream(res);
-        }
-        return null;
+        _hover = LoadSprite($"{CoopModAssets.AssetsPrefix}ui.radialWedgeHover.png");
     }
 
     static Sprite LoadSprite(string resource) {
-        using (Stream stream = OpenEmbeddedUiResource(resource)) {
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)) {
             if (stream == null) {
                 Plugin.log.LogError("Embedded " + resource + " was not found.");
                 return null;
@@ -513,14 +497,7 @@ public class PlayerRadial {
     }
 
     static string LoadLayout() {
-        using (Stream stream = OpenEmbeddedUiResource(Layout)) {
-            if (stream == null) {
-                Plugin.log.LogError("Embedded " + Layout + " was not found.");
-                return null;
-            }
-            using (var reader = new StreamReader(stream))
-                return reader.ReadToEnd();
-        }
+        return CoopModAssets.ReadResourceString($"ui.{Layout}");
     }
 
     static GameObject GetObject(string id) {

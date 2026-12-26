@@ -144,13 +144,14 @@ public static class MpGamemodesMenu {
 #if FULLGAME
         charSelectWaiting = CharacterSelectWait.Waiting;
 #endif
-        if (menu == null || !Net.IsRunning || Net.IsServer || charSelectWaiting)
+        bool interactable = !Net.IsRunning || Net.IsServer;
+        if (menu == null || charSelectWaiting)
             return;
         if (menu.loadButton != null)
-            menu.loadButton.interactable = false;
+            menu.loadButton.interactable = interactable;
         Button next = FindNext(menu, menu.loadButton);
         if (next != null && next.gameObject.name != "MpGamemodes")
-            next.interactable = false;
+            next.interactable = interactable;
     }
 
     static void LayoutThree(RectTransform next, RectTransform resume, RectTransform column) {
@@ -330,12 +331,7 @@ public static class MpGamemodesMenu {
     }
 
     static string LoadLayout(string name) {
-        using (Stream stream = PlayerRadial.OpenEmbeddedUiResource(name)) {
-            if (stream == null)
-                return null;
-            using (var reader = new StreamReader(stream))
-                return reader.ReadToEnd();
-        }
+        return CoopModAssets.ReadResourceString($"ui.{name}");
     }
 }
 

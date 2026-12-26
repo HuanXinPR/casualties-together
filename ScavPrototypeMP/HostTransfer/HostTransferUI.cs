@@ -62,7 +62,7 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     }
 
     internal static void Open(bool layerExit) {
-        if (instance == null) return;
+        if (!LobbyHostTransfer.Enabled || instance == null) return;
         instance.atExit = layerExit; instance.page = 0; instance.error = null;
         instance.view = LobbyHostTransfer.HasRequest ? View.Progress : View.Players;
         instance.copySave = layerExit;
@@ -72,14 +72,14 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     }
 
     internal static void ShowOffer(string token, string host, LobbyHostTransfer.TransferMode mode) {
-        if (instance == null) return;
+        if (!LobbyHostTransfer.Enabled || instance == null) return;
         instance.offerToken = token; instance.offerHost = host; instance.offerMode = mode;
         instance.ProtectQuit();
         instance.view = View.Offer; instance.error = null; instance.Render();
     }
 
     internal static void NotifyComplete(string message) {
-        if (instance == null) return;
+        if (!LobbyHostTransfer.Enabled || instance == null) return;
         instance.noticeText = message;
         instance.ProtectQuit();
         instance.view = View.Notice; instance.Render();
@@ -87,6 +87,7 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     }
 
     private void Update() {
+        if (!LobbyHostTransfer.Enabled) return;
         // Keep the shield through the closing click's frame and the next one.
         // Otherwise an underlying IMGUI/native button can see the same release.
         if (view == View.Closed && canvas != null && canvas.activeSelf && Time.frameCount > releaseInputAfterFrame) {
@@ -232,6 +233,7 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     }
 
     private void EnsureExitButton() {
+        if (!LobbyHostTransfer.Enabled) return;
         var world = WorldGeneration.world;
         if (world == null) { buttonWorld = null; exitButton = null; buttonSearches = 0; return; }
         if (buttonWorld != world) { buttonWorld = world; exitButton = null; buttonSearches = 0; nextButtonSearch = 0; }

@@ -473,7 +473,7 @@ public static class FanTrapSync {
     }
 }
 
-[HarmonyPatch(typeof(FanTrap), "OnWillRenderObject")]
+[HarmonyPatch(typeof(FanTrap), nameof(FanTrap.OnWillRenderObject))]
 static class FanTrap_OnWillRenderObject_HostSim_MultiplayerPatch {
     static bool Prefix(FanTrap __instance) {
         if (!Net.IsRunning || Net.IsServer) {
@@ -503,7 +503,7 @@ static class FanTrap_BreakFan_Publish_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(FanTrap), "Start")]
+[HarmonyPatch(typeof(FanTrap), nameof(FanTrap.Start))]
 static class FanTrap_Start_PublishSpeed_MultiplayerPatch {
     static void Postfix(FanTrap __instance) {
         if (!Net.IsRunning || __instance == null) {
@@ -518,7 +518,7 @@ static class FanTrap_Start_PublishSpeed_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(FanTrap), "Update")]
+[HarmonyPatch(typeof(FanTrap), nameof(FanTrap.Update))]
 static class FanTrap_Update_SpeedFollow_MultiplayerPatch {
     static void Prefix(FanTrap __instance) {
         if (Net.IsRunning && !Net.IsServer && __instance != null) {
@@ -591,7 +591,7 @@ internal static class BloodSuckerClientVisual {
 }
 #endif
 
-[HarmonyPatch(typeof(BloodSuckerScript), "OnTriggerEnter2D")]
+[HarmonyPatch(typeof(BloodSuckerScript), nameof(BloodSuckerScript.OnTriggerEnter2D))]
 static class BloodSuckerScript_OnTriggerEnter2D_HostSim_MultiplayerPatch {
     static bool Prefix(BloodSuckerScript __instance, Collider2D collision) {
         if (!Net.IsRunning || Net.IsServer) {
@@ -702,7 +702,7 @@ static class BloodSuckerScript_BeginSucc_Relay_MultiplayerPatch {
 }
 
 // clients draw the tentacle without blood/pain. host still runs OnWillRenderObject.
-[HarmonyPatch(typeof(BloodSuckerScript), "OnWillRenderObject")]
+[HarmonyPatch(typeof(BloodSuckerScript), nameof(BloodSuckerScript.OnWillRenderObject))]
 static class BloodSuckerScript_OnWillRenderObject_HostDrain_MultiplayerPatch {
     static bool Prefix(BloodSuckerScript __instance) {
         if (!Net.IsRunning || Net.IsServer) {
@@ -715,7 +715,7 @@ static class BloodSuckerScript_OnWillRenderObject_HostDrain_MultiplayerPatch {
 
 // 原版仅对相机视野内的本地身体做温度插值，且结构空调等子物体常在房主镜头外；
 // 统一交由 HeaterMultiplayerRewrite 在房主端按半径对全体玩家结算并同步。
-[HarmonyPatch(typeof(Heater), "OnWillRenderObject")]
+[HarmonyPatch(typeof(Heater), nameof(Heater.OnWillRenderObject))]
 static class Heater_OnWillRenderObject_AllBodies_MultiplayerPatch {
     static bool Prefix(Heater __instance) {
         if (!Net.IsRunning || __instance == null) {
@@ -758,14 +758,14 @@ static class ColdPuffScript_Blow_LocalBody_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(PusSackScript), "OnWillRenderObject")]
+[HarmonyPatch(typeof(PusSackScript), nameof(PusSackScript.OnWillRenderObject))]
 static class PusSackScript_OnWillRenderObject_HostSim_MultiplayerPatch {
     // vanilla only shoves PlayerCamera.main.body. skipping this on clients meant only the host felt the pop.
     static bool Prefix() => true;
 }
 
 // cryodrone: host owns AI/chase/FireShot; clients follow open bit; hits are victim-TrapClaim.
-[HarmonyPatch(typeof(LaserDroneScript), "Update")]
+[HarmonyPatch(typeof(LaserDroneScript), nameof(LaserDroneScript.Update))]
 static class LaserDroneScript_Update_HostAuth_MultiplayerPatch {
     static bool Prefix(LaserDroneScript __instance) {
         if (!Net.IsRunning) {
@@ -793,7 +793,7 @@ static class LaserDroneScript_Update_HostAuth_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(LaserDroneScript), "FixedUpdate")]
+[HarmonyPatch(typeof(LaserDroneScript), nameof(LaserDroneScript.FixedUpdate))]
 static class LaserDroneScript_FixedUpdate_HostSim_MultiplayerPatch {
     static bool Prefix(LaserDroneScript __instance) {
         if (!Net.IsRunning) {
@@ -829,14 +829,14 @@ static class LaserDroneScript_FireShot_TrapClaim_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(LaserDroneScript), "OnWillRenderObject")]
+[HarmonyPatch(typeof(LaserDroneScript), nameof(LaserDroneScript.OnWillRenderObject))]
 static class LaserDroneScript_OnWillRenderObject_Bgo_MultiplayerPatch {
     static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator, MethodBase __originalMethod) {
         return BodyGetterOverrider.TranspileAll(instructions, generator, __originalMethod.DeclaringType);
     }
 }
 
-[HarmonyPatch(typeof(LaserDroneScript), "OnCollisionEnter2D")]
+[HarmonyPatch(typeof(LaserDroneScript), nameof(LaserDroneScript.OnCollisionEnter2D))]
 static class LaserDroneScript_OnCollisionEnter2D_LocalOnly_MultiplayerPatch {
     static bool Prefix(Collision2D collision) {
         return !TrapClaim.SkipRemote(collision?.collider);
@@ -849,7 +849,7 @@ static class LaserDroneScript_OnCollisionEnter2D_LocalOnly_MultiplayerPatch {
 
 // piston: host owns flip timing; clients follow specialdata1 `up` 1:1 (piggyback-safe).
 // 声明为 public 以避免 Transpiler 注入到 Assembly-CSharp 的跨程序集 DMD 调用触发 MethodAccessException
-[HarmonyPatch(typeof(PistonScript), "Update")]
+[HarmonyPatch(typeof(PistonScript), nameof(PistonScript.Update))]
 public static class PistonScript_Update_HostAuth_MultiplayerPatch {
     static bool Prefix(PistonScript __instance) {
         if (!Net.IsRunning) {
@@ -889,7 +889,7 @@ public static class PistonScript_Update_HostAuth_MultiplayerPatch {
 }
 
 // onWillRenderObject only runs for a camera that can see the turret. skip it in MP.
-[HarmonyPatch(typeof(CeilingTurret), "OnWillRenderObject")]
+[HarmonyPatch(typeof(CeilingTurret), nameof(CeilingTurret.OnWillRenderObject))]
 static class CeilingTurret_OnWillRenderObject_HostSim_MultiplayerPatch {
     static bool Prefix() => !Net.IsRunning;
 }
@@ -1384,7 +1384,7 @@ internal static class CeilingTurretHostSim {
 }
 
 // CeilingTurret 未声明 OnEnable/OnDestroy，改挂真实存在的 Awake 避免 Harmony 缺目标导致非 ASCII 路径加载熔断
-[HarmonyPatch(typeof(CeilingTurret), "Awake")]
+[HarmonyPatch(typeof(CeilingTurret), nameof(CeilingTurret.Awake))]
 static class CeilingTurret_Awake_Note {
     static void Postfix(CeilingTurret __instance) {
         if (!Net.IsRunning) {
@@ -1394,7 +1394,7 @@ static class CeilingTurret_Awake_Note {
     }
 }
 
-[HarmonyPatch(typeof(CeilingTurret), "Update")]
+[HarmonyPatch(typeof(CeilingTurret), nameof(CeilingTurret.Update))]
 static class CeilingTurret_Update_HostSim_MultiplayerPatch {
     static bool Prefix(CeilingTurret __instance) {
         if (!Net.IsRunning) {
@@ -1409,7 +1409,7 @@ static class CeilingTurret_Update_HostSim_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(TechballScript), "Update")]
+[HarmonyPatch(typeof(TechballScript), nameof(TechballScript.Update))]
 static class TechballScript_Update_HostSim_MultiplayerPatch {
     static bool Prefix() => !Net.IsRunning || Net.IsServer;
 }

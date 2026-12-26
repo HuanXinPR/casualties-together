@@ -40,7 +40,7 @@ public static class TalkerAnchor {
     }
 }
 
-[HarmonyPatch(typeof(Talker), "LateUpdate")]
+[HarmonyPatch(typeof(Talker), nameof(Talker.LateUpdate))]
 static class Talker_LateUpdate_Anchor {
     static void Postfix(Talker __instance) {
         if (!Net.IsRunning)
@@ -49,7 +49,7 @@ static class Talker_LateUpdate_Anchor {
     }
 }
 
-[HarmonyPatch(typeof(Talker), "OnDestroy")]
+[HarmonyPatch(typeof(Talker), nameof(Talker.OnDestroy))]
 static class Talker_OnDestroy_LooseLine {
     static void Prefix(Talker __instance) {
         if (!Net.IsRunning)
@@ -193,7 +193,7 @@ static class Locale_GetCharacter_Speaker_MultiplayerPatch {
     }
 }
 
-[HarmonyPatch(typeof(Talker), "Update")]
+[HarmonyPatch(typeof(Talker), nameof(Talker.Update))]
 static class Talker_Update_SpeechChar_MultiplayerPatch {
     static void Prefix(Talker __instance, ref SpeechCharContext.Pin __state) {
         SpeechCharContext.PinPrefix(__instance != null ? __instance.body : null, ref __state);

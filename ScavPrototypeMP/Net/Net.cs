@@ -565,7 +565,7 @@ namespace Together {
                 Multiplayer.DoMultiplayerStatusMessageError("Net.ShutdownReset: !!!! CRITICAL FAILURE !!!!: " + e.ToString());
             }
             try {
-                SavesystemPatch.UpdatePersistentDataPathCuzMultiplayer();
+                SavesystemPatch.UpdateLoadButton();
             } catch (Exception _) {
             }
         }
@@ -605,7 +605,7 @@ namespace Together {
                 Multiplayer.rules = new MultiplayerGameRules(); // reset the rules
             }
 
-            SavesystemPatch.UpdatePersistentDataPathCuzMultiplayer();
+            SavesystemPatch.UpdateLoadButton();
         }
         static string _clientRunSettingsBeforeConnect = null;
 

@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Reflection;
 using CasualtiesTogetherUtils;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -265,11 +263,6 @@ public static class PlayerProfile {
     }
 
     static string LoadLayout(string name) {
-        using (Stream stream = PlayerRadial.OpenEmbeddedUiResource(name)) {
-            if (stream == null)
-                return null;
-            using (var reader = new StreamReader(stream))
-                return reader.ReadToEnd();
-        }
+        return CoopModAssets.ReadResourceString($"ui.{name}");
     }
 }

@@ -788,5 +788,12 @@
   "casualtiestogether_rule_name_AllowGloballyBannedPlayers": "Разрешить глобально забаненных игроков",
   "casualtiestogether_setting_general_banlist": "Включить глобальный список банов",
   "casualtiestogether_setting_general_highpriority": "Высокий приоритет процесса",
-  "casualtiestogether_setting_general_highpriority_desc": "Требуется перезапуск для применения."
+  "casualtiestogether_setting_general_highpriority_desc": "Требуется перезапуск для применения.",
+  "casualtiestogether_setting_ui_showvoicechatoverheadself": "Скрыть свою иконку ГЧ над головой",
+  "casualtiestogether_gameset_casualtiestogether_hug": "МП: обнять",
+  "casualtiestogether_gameset_teammatelist": "МП: список команды",
+  "casualtiestogether_medicallogs": "Медицинский журнал",
+  "casualtiestogether_exitunchippedwarningdsc": "<color=red>ВНИМАНИЕ: Вместо этого вы выйдете в меню или отключитесь, так как вы без чипа.</color>",
+  "casualtiestogether_cclmissing": "CUCoreLib не найден",
+  "casualtiestogether_ccloutdated": "CUCoreLib устарел"
 }

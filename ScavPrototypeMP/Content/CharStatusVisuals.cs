@@ -470,8 +470,51 @@ namespace Together {
         }
     }
 
+    class KrokoshaMP_CharacterStatusIcon_Voicechat : ICharacterStatusIcon {
+        ScavPlayer plr => visual?.plr;
+        NetBody npc => visual?.netbody;
 
+        public bool AppearCondition() {
+            if (!Voicechat.VCRULE_enabled || npc == null || !npc.IsPlayer || plr?.vc_output is null) {
+                return false;
+            }
+            if (plr.IsLocal && Voicechat.IS_RECORDING) {
+                if (Voicechat.icon_overhead_hide_self) {
+                    return false;
+                }
+                if (Voicechat.IsMicModeAlwaysOn()) {
+                    return Voicechat.AlwaysOn_TimeBelowTreshold <= Voicechat.MINIMUM_VOLUME_TRESHOLD_TIME;
+                }
+                return true;
+            }
+            if (Voicechat.icon_overhead_hide_others) {
+                return false;
+            }
+            return plr.vc_output.cur_volume_output > 0;
+        }
 
+        CharStatusVisuals visual;
+        SpriteRenderer spr;
+        public void Create(CharStatusVisuals visual, SpriteRenderer spr) {
+            this.visual = visual;
+            this.spr = spr;
+
+            spr.sprite = CoopModAssets.voicechaticon3 ?? CoopModAssets.voicechaticon;
+        }
+
+        public bool DisappearCondition() {
+            return !AppearCondition();
+        }
+
+        public void Update() {
+            if (plr?.vc_output is null || spr == null) {
+                return;
+            }
+
+            spr.color = plr.vc_output.CalculateVoiceChatIconColor(out _);
+            spr.sprite = plr.vc_output.CalculateVoiceChatIconSprite(1, out _) ?? CoopModAssets.voicechaticon;
+        }
+    }
 
     class KrokoshaMP_CharacterStatusIcon_Trading : ICharacterStatusIcon {
         Body body => visual.body;

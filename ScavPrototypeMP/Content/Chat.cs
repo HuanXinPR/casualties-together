@@ -758,7 +758,7 @@ public class Chat : CasualtiesTogetherSingleton {
             Compile();
         }
         public void Compile() {
-            if (msg != null && msg.IndexOf('\uF000') >= 0) {
+            if (msg != null && msg.Contains('\uF000')) {
                 links = new();
                 msg = ItemChat.Render(msg, links);
             }
@@ -824,13 +824,14 @@ public class Chat : CasualtiesTogetherSingleton {
         Rect chat = new Rect(row.x, row.y, w - 1f, row.height);
         Rect med = new Rect(row.x + w, row.y, w, row.height);
         GUI.color = _pane == ChatPane.Talk ? Color.white : new Color(0.62f, 0.62f, 0.62f);
+        UIBullshit._GUI_SetButtonSkinTexture(GUI.skin.button, false);
         if (GUI.Button(chat, "")) {
             _pane = ChatPane.Talk;
             Util.PlayUISound(PlayerCamera.UISoundType.MiniClick, 1f, 0.35f);
         }
-        GUI.Label(chat, "Chat", _tabLabel);
+        GUI.Label(chat, Lang.Get("mmst_chat"), _tabLabel);
         GUI.color = _pane == ChatPane.Medical ? Color.white : new Color(0.62f, 0.62f, 0.62f);
-        string medLabel = _medUnread && _pane != ChatPane.Medical ? "Medical Logs *" : "Medical Logs";
+        string medLabel = _medUnread && _pane != ChatPane.Medical ? (Lang.Get("medicallogs") + " *") : Lang.Get("medicallogs");
         if (GUI.Button(med, "")) {
             _pane = ChatPane.Medical;
             _medUnread = false;
@@ -841,11 +842,12 @@ public class Chat : CasualtiesTogetherSingleton {
         }
         GUI.Label(med, medLabel, _tabLabel);
         GUI.color = ogc;
+        UIBullshit._GUI_SetButtonSkinTexture(GUI.skin.button, true);
     }
 
     public static bool IsSyringe(Item item) {
         string id = item != null ? item.id : null;
-        return !string.IsNullOrEmpty(id) && id.IndexOf("syringe", StringComparison.OrdinalIgnoreCase) >= 0;
+        return !string.IsNullOrEmpty(id) && id.ContainsInsensitive("syringe");
     }
 
     public static bool CountsAsInjection(Item item) {
@@ -854,9 +856,9 @@ public class Chat : CasualtiesTogetherSingleton {
         string id = item != null ? item.id : null;
         if (string.IsNullOrEmpty(id))
             return false;
-        return id.IndexOf("combatpen", StringComparison.OrdinalIgnoreCase) >= 0
-            || id.IndexOf("stimpen", StringComparison.OrdinalIgnoreCase) >= 0
-            || id.IndexOf("medpen", StringComparison.OrdinalIgnoreCase) >= 0;
+        return id.ContainsInsensitive("combatpen")
+            || id.ContainsInsensitive("stimpen")
+            || id.ContainsInsensitive("medpen");
     }
 
     public static string CaptureItem(Item item) {

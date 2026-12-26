@@ -1,7 +1,6 @@
 using CasualtiesTogetherUtils;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using LiteNetLib;
@@ -862,12 +861,7 @@ public static class ProfileConsent {
     }
 
     static string LoadLayout() {
-        using (Stream stream = PlayerRadial.OpenEmbeddedUiResource("BanReasonDialog.cclui.json")) {
-            if (stream == null)
-                return null;
-            using (var reader = new StreamReader(stream))
-                return reader.ReadToEnd();
-        }
+        return CoopModAssets.ReadResourceString("ui.BanReasonDialog.cclui.json");
     }
 
     static GUIStyle TitleStyle() {

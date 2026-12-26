@@ -9,7 +9,7 @@ English | [简体中文](README.zh-CN.md)
 [![Latest Release](https://img.shields.io/github/v/release/HuanXinPR/casualties-together?style=flat-square&include_prereleases&logo=github&label=Release)](https://github.com/HuanXinPR/casualties-together/releases)
 [![Build and Release](https://img.shields.io/github/actions/workflow/status/HuanXinPR/casualties-together/build-and-release.yml?branch=main&style=flat-square&logo=github&label=Build)](https://github.com/HuanXinPR/casualties-together/actions/workflows/build-and-release.yml)
 [![Upstream](https://img.shields.io/badge/Upstream-creaturefeaturelarry%2Fcasualties--together-blue?style=flat-square&logo=github)](https://github.com/creaturefeaturelarry/casualties-together)
-[![Game Version](https://img.shields.io/badge/Game_Version-v1.0.2-darkgreen?style=flat-square&logo=steam)](https://store.steampowered.com/app/4576510)
+[![Game Version](https://img.shields.io/badge/Game_Version-v1.1.0-darkgreen?style=flat-square&logo=steam)](https://store.steampowered.com/app/4576510)
 
 </div>
 
@@ -18,7 +18,7 @@ English | [简体中文](README.zh-CN.md)
 [![Casualties: Together](https://img.shields.io/badge/Casualties%3A%20Together%20Mod%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.gg/SA6H7mA6De)
 [![Target Planet](https://img.shields.io/badge/Official%20Casualties%3A%20Unknown%20Discord-%235865F2.svg?logo=discord&logoColor=white)](https://discord.com/channels/955738554129063947/1470206122844618802)
 
-> **About This Repository**: This patched fork tracks upstream [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together) (`v5.5.8` + PR #124/#125, `1.0.2_MPv5.5.8` wire protocol compatible), omits the built-in `Skins` system, requires no mandatory `CUCoreLib` dependency (skin-free `CoreUiBridge` automatically uses `CUCoreLib 1.2.0+` panels when installed and falls back cleanly to built-in IMGUI otherwise), integrates v4 movement jitter fixes, gun shell ejection, EndLab cutscene/spawn fixes, vine/climbable & piggyback physics fixes, rebindable chat item link keybind, Unicode nickname/font fallback, and 6-language localization, and provides zero-secret GitHub Actions automated builds.
+> **About This Repository**: This patched fork tracks upstream [Casualties: Together](https://github.com/creaturefeaturelarry/casualties-together) (`v5.5.11`, `1.1.0_MPv5.5.11` wire protocol compatible), omits the built-in `Skins` system, requires no mandatory `CUCoreLib` dependency (skin-free `CoreUiBridge` automatically uses `CUCoreLib 1.2.0+` panels including `SlotSaveMenu` when installed and falls back cleanly to built-in IMGUI otherwise), integrates game `1.1.0` multi-slot saves, overhead voice chat status icons, CPR animation, NaN player-position crash guards, directory reorganization (`Steam/`, `Init/`, `Util/`, `Test/`), Unicode nickname/font fallback, and 6-language localization (797 keys), and provides zero-secret GitHub Actions automated builds.
 >
 > Support the upstream developer: [Buy Me A Coffee](https://buymeacoffee.com/casualtiestogether)
 
@@ -28,9 +28,9 @@ English | [简体中文](README.zh-CN.md)
 
 ### Requirements
 
-- Game: [Casualties: Unknown](https://store.steampowered.com/app/4576510) (`v1.0.2`)
+- Game: [Casualties: Unknown](https://store.steampowered.com/app/4576510) (`v1.1.0`)
 - Mod Loader: [BepInEx 5.4.23.5 (win_x64)](https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip)
-- Mod Package: Download `CasualtiesTogether-v*.zip` (e.g. `CasualtiesTogether-v5.5.8.zip`) from [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases)
+- Mod Package: Download `CasualtiesTogether-v*.zip` (e.g. `CasualtiesTogether-v5.5.11.zip`) from [GitHub Releases](https://github.com/HuanXinPR/casualties-together/releases)
 
 ### Steps
 
@@ -84,10 +84,10 @@ Each release on [GitHub Releases](https://github.com/HuanXinPR/casualties-togeth
 
 During connection handshake, the host checks `Verify Game Hash` (enabled by default in server settings), which compares a combined binary hash of `Assembly-CSharp.dll` and `CasualtiesMP.dll`:
 
-- Builds from this repository stay wire-compatible with upstream `v5.5.8` (`1.0.2_MPv5.5.8`), so packet formats and game rules match.
+- Builds from this repository stay wire-compatible with upstream `v5.5.11` (`1.1.0_MPv5.5.11`), so packet formats and game rules match.
 - Because `CasualtiesMP.dll` binaries differ between upstream releases, this patched fork, `+debug` builds, and `nightly` builds, their file hashes will not match.
 - **When all players install the exact same release package**, you can leave `Verify Game Hash` enabled.
-- **When playing across different builds of the same protocol version** (for example mixing this patched build with upstream `v5.5.8`, or mixing Release with `+debug`), the host should uncheck **`Verify Game Hash`** in the server configuration panel so clients are not rejected with `Game file hashes do not match`.
+- **When playing across different builds of the same protocol version** (for example mixing this patched build with upstream `v5.5.11`, or mixing Release with `+debug`), the host should uncheck **`Verify Game Hash`** in the server configuration panel so clients are not rejected with `Game file hashes do not match`.
 
 ---
 
@@ -102,10 +102,10 @@ During connection handshake, the host checks `Verify Game Hash` (enabled by defa
 ## Features
 
 - Steam Lobbies and direct IPv4/IPv6 hosting, plus Lobby Host Transfer
-- Proximity and radio voice chat / text chat with in-game speech & hearing distortions
+- Proximity and radio voice chat / text chat with in-game speech & hearing distortions, overhead voice chat status icons (with self-hide toggle), and chat medical logs tab
 - Middle mouse button location ping (double-click for alert)
-- Right-click player interaction menu (dual-mode `CoreUiBridge` for `CUCoreLib 1.2.0+` radial/profile/trust & consent/gamemodes UI, with seamless built-in IMGUI fallback when `CUCoreLib` is missing or older): inspect wounds/health, perform medical actions & CPR, trade/take inventory items, feed/use items, push, carry, throw teammates, and piggyback (with infinite-momentum & physics slowdown fixes)
-- Rebindable chat item links (`LeftControl` by default), v4 movement jitter fixes, gun shell ejection, EndLab cutscene/spawn & climbable/vine fixes, global ban list toggle, Korean (`ko-KR`) & external JSON localization (790 keys across 6 languages), and `LiteEntitySystem` (`ByteAngle`) + streamlined client medical sync
+- Right-click player interaction menu (dual-mode `CoreUiBridge` for `CUCoreLib 1.2.0+` radial/profile/trust & consent/gamemodes/multi-slot `SlotSaveMenu` UI, with seamless built-in IMGUI fallback when `CUCoreLib` is missing or older): inspect wounds/health, perform medical actions & animated CPR, trade/take inventory items, feed/use items, push, carry, throw teammates, and piggyback (with infinite-momentum & physics slowdown fixes)
+- Game `1.1.0` multi-slot save support, NaN player-position crash guard, rebindable chat item links (`LeftControl` by default), v4 movement jitter fixes, gun shell ejection, EndLab cutscene/spawn & climbable/vine fixes, global ban list toggle, Korean (`ko-KR`) & external JSON localization (797 keys across 6 languages), and `LiteEntitySystem` (`ByteAngle`) + streamlined client medical sync
 - Shared body warmth and mood buffs near teammates
 - Spectator mode on death, trader revival, and layer-transition respawn (unless `Permadeath` is enabled)
 - Individual chip selection (`Unchipped`), optional achievement suppression, multithreaded native Steam IO (`TogetherSteamIo.dll`) + `CpuAdv` culling, MP3 player boombox streaming, and headless dedicated server launcher (`FOR-NERDS.txt`)
@@ -126,7 +126,7 @@ Host modifies rules with `rule <rule_name> <value>`. Clients can be granted remo
 
 ### Zero-Secret Cloud / Stub Build (No Local Game Required)
 
-The repository tracks stripped metadata reference stubs under `references/*.dll` (all method body IL implementations and embedded resources removed via `BepInEx.AssemblyPublicizer`, keeping type/member signatures intact) alongside the 7 runtime libraries under `libs/dlls/` and the prebuilt native `ScavPrototypeMP/Native/TogetherSteamIo.dll` (8 runtime libraries total; pass `-p:RebuildNativeSteamIo=true` with VS2022 C++ Build Tools installed to optionally rebuild the native helper). No Steam installation or CI secret is needed to compile or package:
+The repository tracks stripped metadata reference stubs under `references/*.dll` (all method body IL implementations and embedded resources removed via `BepInEx.AssemblyPublicizer`, keeping type/member signatures intact) alongside the 7 runtime libraries under `libs/dlls/` and the prebuilt native `ScavPrototypeMP/Steam/Native/TogetherSteamIo.dll` (8 runtime libraries total; pass `-p:RebuildNativeSteamIo=true` with VS2022 C++ Build Tools installed to optionally rebuild the native helper). No Steam installation or CI secret is needed to compile or package:
 
 ```powershell
 # Compile Fullgame Release configuration

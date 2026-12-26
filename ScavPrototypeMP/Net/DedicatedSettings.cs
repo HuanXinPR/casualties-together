@@ -188,12 +188,13 @@ namespace Together {
         }
 
         // Dedicated/headless always starts a fresh expedition, never Resume Expedition.
-        // 仅清除内存续档状态，严禁调用 DeleteMPSave() 递归删除用户共享存档目录中的普通联机/迁移存档
+        // 仅清除内存续档状态并切回最小槽位，严禁调用 DeleteMPSave() 递归删除用户共享存档目录中的普通联机/迁移存档
         public static void ForceFreshRun() {
             if (!Plugin.cmd_start__is_dedicated_server && !Net.IsDedicatedServer)
                 return;
             SavesystemPatch.PendingLoadMpSave = false;
             SaveSystem.loadedRun = false;
+            SavesystemPatch.TrySelectSlot(SavesystemPatch.MinSlot);
         }
 
         static bool TryApply(string text, Action<string> write, bool announce) {

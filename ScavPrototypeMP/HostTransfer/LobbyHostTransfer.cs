@@ -17,7 +17,7 @@ namespace Together
     {
         internal enum TransferMode : byte { NextLayer, LobbyWithSave, LobbyOnly }
         // The transfer code stays compiled. The singleton loader and the menu button both check this.
-        internal const bool Enabled = true;
+        internal const bool Enabled = false;
         private enum Phase { Idle, Offered, Accepted, Preparing, Ready, CommitApproved, Switching, Reconnecting, Resuming }
         private enum Message : byte { Offer, Answer, Prepare, Begin, Chunk, Ready, Abort, Arrived, Complete, Commit, CommitAck }
         private const string MessageName = "together.host-transfer.v2";
@@ -82,6 +82,7 @@ namespace Together
 
         private void Awake()
         {
+            if (!Enabled) return;
             instance = this;
             Multiplayer.RegisterCustomClientReceiver(MessageName, ClientMessage);
             Multiplayer.RegisterCustomServerReceiver(MessageName, ServerMessage);
@@ -120,6 +121,7 @@ namespace Together
 
         internal static void Request(ScavPlayer recipient, TransferMode requestedMode)
         {
+            if (!Enabled) throw new InvalidOperationException("Host transfer is currently disabled.");
             if (!Net.IsRunningSteam || !Net.IsHost || !Net.IsRunning) throw new InvalidOperationException("Only the Steam lobby host can transfer hosting.");
             if (HasRequest || Busy) throw new InvalidOperationException("Wait for or cancel the existing transfer first.");
             if (recipient == null || recipient.IsLocal || recipient.SteamId == 0 || Find(recipient.SteamId) != recipient)
@@ -140,8 +142,12 @@ namespace Together
             Say("Waiting for " + targetName + " to accept hosting. Keep your game open until the transfer completes.");
         }
 
-        internal static bool HasSavedExpedition => File.Exists(Path.Combine(SavesystemPatch.mpsavefolder, "save.sv"))
-            && File.Exists(Path.Combine(SavesystemPatch.mpsavefolder, "mp_rules.json"));
+        internal static bool HasSavedExpedition => SavesystemPatch.UsesSlotLayout
+            ? File.Exists(SavesystemPatch.SlotFilePath)
+                || File.Exists(Path.Combine(SavesystemPatch.SessionSaveFolder, SavesystemPatch.HeaderName))
+                || (Directory.Exists(SavesystemPatch.SessionSaveFolder) && Directory.GetFiles(SavesystemPatch.SessionSaveFolder, "*.sv").Length > 0)
+            : File.Exists(Path.Combine(SavesystemPatch.mpsavefolder, "save.sv"))
+                && File.Exists(Path.Combine(SavesystemPatch.mpsavefolder, "mp_rules.json"));
 
         internal static string OfferWarning(TransferMode value) => value == TransferMode.LobbyOnly
             ? "You will become the lobby host. Your mp save will not be replaced. Everyone will stay in the lobby."
@@ -162,6 +168,7 @@ namespace Together
 
         private static void ClientMessage(NetDataReader r)
         {
+            if (!Enabled) return;
             try
             {
                 if (r.AvailableBytes > 100000) return;
@@ -239,6 +246,7 @@ namespace Together
         }
         private static void ServerMessage(ScavPlayer p, NetDataReader r)
         {
+            if (!Enabled) return;
             try
             {
                 if (r.GetInt() != Protocol) return;
@@ -266,6 +274,7 @@ namespace Together
 
         private void Update()
         {
+            if (!Enabled) return;
             if (returnLobby != 0 && (!Net.IsRunningSteam || !Net.IsHost || KSteam.LobbyId.m_SteamID != returnLobby))
             { returners.Clear(); returnLobby = returnHost = 0; }
             if (phase == Phase.Resuming)
@@ -276,7 +285,7 @@ namespace Together
                     // Use the normal saved-run path only after all lobby arrivals.
                     // Release the start gate before invoking the game's load hooks.
                     phase = Phase.Idle;
-                    try { PreRunScript.instance.LoadRun(); }
+                    try { Util.LoadRun(PreRunScript.instance); }
                     catch (Exception ex) { Say("Automatic resume failed: " + ex.Message + ". Your transferred save is preserved. Select Resume Expedition."); }
                 }
                 else if (Time.realtimeSinceStartupAsDouble > autoResumeDeadline)
@@ -426,6 +435,18 @@ namespace Together
                 if ((offset / ChunkSize) % 4 == 3) yield return null;
             }
         }
+        static string MemberSavePath(string root, ulong steam)
+        {
+            foreach (var plr in ScavPlayer.BodyToPlayerDict.Values)
+            {
+                if (plr != null && plr.SteamId == steam)
+                    return SavesystemPatch.PlayerSavePath(plr);
+            }
+            if (!SavesystemPatch.UsesSlotLayout)
+                return Path.Combine(root, "STEAM_" + steam.ToString(System.Globalization.CultureInfo.InvariantCulture), "save.sv");
+            return Path.Combine(SavesystemPatch.SessionSaveFolder, steam.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".sv");
+        }
+
         private static byte[] CaptureCheckpoint(string root)
         {
             if (Directory.Exists(root)) TransferArchive.CopyTree(root, Path.Combine(TransferArchive.RecoveryFolder(root, id), "source-before-checkpoint"));
@@ -434,7 +455,7 @@ namespace Together
             var species = new Dictionary<ulong, (string name, int slot)>();
             foreach (ulong s in members)
                 if (PlayerCheckpoint.TryReadSpecies("STEAM_" + s, out string name, out int slot)) species[s] = (name, slot);
-            var stamps = members.Select(s => Path.Combine(root, "STEAM_" + s, "save.sv"))
+            var stamps = members.Select(s => MemberSavePath(root, s))
                 .ToDictionary(path => path, path => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue);
             SaveSystem.SaveGame();
             foreach (var stamp in stamps)
@@ -526,6 +547,7 @@ namespace Together
         }
 
         internal static void ArmBoundary(WorldGeneration world, bool twice) {
+            if (!Enabled) return;
             if (id == null || Local != originalHost || Busy) return;
             if (!Accepted || twice || world.doPod || world.biomeDepth == 10 || SavesystemPatch.PreserveSave) {
                 Abort("Transfer requires acceptance and an ordinary single-layer descent. Continuing normally."); return;

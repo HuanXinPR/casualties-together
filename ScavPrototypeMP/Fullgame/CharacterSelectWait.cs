@@ -408,6 +408,8 @@ public static class CharacterSelectWait {
             DedicatedSettings.ForceFreshRun();
             loadSave = false;
         }
+        if (!loadSave)
+            SavesystemPatch.ResetActiveSlot();
         if (!LobbyHostTransfer.AllowRun(loadSave)) return;
         if (!Net.IsRunning || !Net.IsServer) {
             return;
@@ -451,9 +453,8 @@ public static class CharacterSelectWait {
             return false;
         }
         try {
-            string folder = Path.Combine(SavesystemPatch.mpsavefolder, plr.GetPersistentId());
-            string path = Path.Combine(folder, "save.sv");
-            if (!File.Exists(path)) {
+            string path = SavesystemPatch.ResolvePlayerFile(plr);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) {
                 return false;
             }
             JObject jObject = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
@@ -503,6 +504,8 @@ public static class CharacterSelectWait {
             DedicatedSettings.ForceFreshRun();
             loadSave = false;
         }
+        if (!loadSave)
+            SavesystemPatch.ResetActiveSlot();
         if (!LobbyHostTransfer.AllowRun(loadSave)) return;
         if (!Net.IsRunning) {
             return;
@@ -656,15 +659,15 @@ public static class CharacterSelectWait {
             return;
         }
 
-        if (!Net.IsRunning || !Util.IsInMainMenu()) {
-            return;
-        }
         PreRunScript prs = PreRunScript.instance;
         if (prs == null) {
             return;
         }
-        EnsureUiHooks(prs);
         MpGamemodesMenu.ApplyHostGate(prs);
+        if (!Net.IsRunning || !Util.IsInMainMenu()) {
+            return;
+        }
+        EnsureUiHooks(prs);
 
         // clients can never back out.
         if (Net.IsClient && Waiting) {

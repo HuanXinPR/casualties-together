@@ -94,9 +94,9 @@ public static class Lang {
         if (string.Equals(locale, "RU", StringComparison.OrdinalIgnoreCase) && dict.ContainsKey(RussianLocaleKey)) {
             locale = RussianLocaleKey;
         }
-        if (!String.IsNullOrEmpty(locale) && !dict.ContainsKey(locale))
-            return;
-        selectedLocale = locale;
+        if (String.IsNullOrEmpty(locale) || dict.ContainsKey(locale)) {
+            selectedLocale = locale;
+        }
         failed.Clear();
         CacheLocale(selectedLocale);
     }
@@ -694,7 +694,7 @@ public static class Lang {
                 }
             }
 
-            LoadGamesetEntries(cachedLocale ?? EN);
+            LoadGamesetEntries(cachedLocale);
 
             Lang.OnRecache.Invoke();
 
@@ -705,11 +705,18 @@ public static class Lang {
     }
 
     internal static void LoadGamesetEntries(Dictionary<string, string> locale) {
-        if (locale == null) return;
+        if (Locale.currentLang?.other == null) return;
 
-        // Make the local text for keybinds work
-        if (Locale.currentLang != null && Locale.currentLang.other != null) {
-            foreach (var keybind_label in locale.Where(x => x.Key.StartsWith("gameset_"))) {
+        // 先用 EN 兜底写入按键译文，再用当前语种覆写，避免缺失部分 gameset_ 词条时回显原始键名
+        Process(EN);
+        if (!ReferenceEquals(locale, EN)) {
+            Process(locale);
+        }
+
+        static void Process(Dictionary<string, string> source) {
+            if (source == null) return;
+            // Make the local text for keybinds work
+            foreach (var keybind_label in source.Where(x => x.Key.StartsWith("gameset_"))) {
                 var key = "gameset" + keybind_label.Key.TrimStart("gameset_");
                 Locale.currentLang.other[key] = keybind_label.Value;
             }

@@ -70,7 +70,7 @@ omnisharp.json
 tools/FakePlayer/
 
 # Native Steam IO helper (track prebuilt DLL, ignore MSVC build intermediates)
-ScavPrototypeMP/Native/*.exp
-ScavPrototypeMP/Native/*.lib
-ScavPrototypeMP/Native/*.obj
-!ScavPrototypeMP/Native/TogetherSteamIo.dll
+ScavPrototypeMP/Steam/Native/TogetherSteamIo.exp
+ScavPrototypeMP/Steam/Native/TogetherSteamIo.lib
+ScavPrototypeMP/Steam/Native/TogetherSteamIo.obj
+!ScavPrototypeMP/Steam/Native/TogetherSteamIo.dll

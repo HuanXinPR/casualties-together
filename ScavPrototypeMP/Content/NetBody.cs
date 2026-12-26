@@ -700,12 +700,22 @@ public class NetBody : MonoBehaviour {
             body.temperature = Mathf.Lerp(36.6f, WorldGeneration.world.ambientTemperature, Mathf.Clamp01((float)((Time.timeAsDouble - timeOfDeath) / 30.0)));
             body.reversedControls = false;
         } else {
-            if (!SharedMain.LocalWorldIsGenerated) return;
+            UpdateVisuals();
 
+            UpdateMultiplayerBonuses();
+        }
+    }
+
+    void UpdateMultiplayerBonuses() {
+        if (!Net.IsRunning) return;
+        if (!SharedMain.LocalWorldIsGenerated) return;
+
+        // Average mood with nearby players
+        {
             if (body.happiness < last_mood && NearBodies.Count > 0) {
                 var happier_body_count = 0;
                 foreach (var ob in NearBodies) {
-                    if (ob.body.happiness > body.happiness) {
+                    if (ob != null && ob.body != null && ob.body.happiness > body.happiness) {
                         happier_body_count++;
                     }
                 }
@@ -713,46 +723,305 @@ public class NetBody : MonoBehaviour {
                 var l = Mathf.Min(((float)happier_body_count) / 8f, 0.5f); // i want this to cap out at 4 players near
                 body.happiness = Mathf.Lerp(body.happiness, last_mood, l);
             }
-
             last_mood = body.happiness;
-
-
-
-
-            if (NearBodiesDistanceIs5) {
-                //TODO if sleeping bump up the sleep qual
-                // BUT CURRENTLY NOT POSSIBLE CUZ ITS DONE IN ONE FRAME LIKE THAT IN THE Body AA
-            }
-
-            NetBody cprPacient = null;
-            var doCPR = IsPlayer && CPRHandler.PlayerIsPerformingCPR(plr, out cprPacient);
-
-            if (doCPR) {
-                if (plr != null) {
-                    var targetHeight = 0f;
-                    if (plr.BasePlayer.ButtonAttack.Value) {
-                        targetHeight = 1f;
-                    }
-                    cprPress = Mathf.Lerp(cprPress, targetHeight, Time.deltaTime * CPRHandler.GetPushSpeed(this, cprPacient, plr.BasePlayer.ButtonAttack.Value));
-                }
-
-                if (cprPacient.body.IsRagdolling() || cprPacient.body.crouching) {
-                    body.crouching = true;
-                }
-
-            } else {
-                if (lastCpr) {
-                    cprPress = 0;
-                    body.armsAnimator.StopPlayback();
-                    body.armsAnimator.Play("Grounded");
-                }
-            }
-            lastCpr = doCPR;
-
         }
     }
+
+    internal void _PostUpdateHealthMultiplayer() {
+        if (!Net.IsRunning) return;
+        if (!SharedMain.LocalWorldIsGenerated) return;
+        if (body == null) return;
+
+        var npc = this;
+
+        if (body.alive) {
+
+            // override some values for non-myself characters
+            if (!Util.IsBodyLocal(body)) {
+                body.attackCooldown -= Time.deltaTime * 0.05f; // speed it up a bit for remote peers
+            }
+
+            {
+                // Issue #8: 原版 Body.Update() 自身已按 standingOn.toxicity 累加过一次 radiationSickness（且由服务端权威同步）；
+                // 此处仅驱动客户端相机辐射噪点视觉效果，移除重复累加消除双倍辐射速率回归 Bug。
+                var standingOn = body.standingOn;
+                if (body.grounded && standingOn != null && standingOn.toxicity > 0f) {
+                    PlayerCamera_SetIrradiateIntensity_MultiplayerPatch.RealSetIrradiateIntensity(npc, standingOn.toxicity * 0.25f);
+                }
+            }
+
+            // host scores every body. a client only needs the local one.
+            // one other player every half second. the pass keeps the last finished nearest.
+            if (Net.IsServer || Util.IsBodyLocal(body)) {
+                DyingAloneScan.Read(body, out bool anyNear, out float nearSqr);
+                var last_standing = !anyNear;
+                var is_dying_alone = (
+                        last_standing ||
+                        nearSqr > 1600 // or everyones too far (  40 blocks )
+                    );
+                var isLastAlive = ScavPlayer.AllLivingPlayers.Count == 1 && body.alive;
+
+                if (ScavPlayer.ClientIdToPlayerDict.Count == 1) {
+                    last_standing = false;
+                }
+
+
+                float total_brainhealth_loss = 0;
+                {
+                    //OG: Body.Update() V520dev
+                    if (body.brainDying) {
+                        total_brainhealth_loss += 1.5f;
+                    } else {
+                        if (body.bloodOxygen < 80f) {
+                            total_brainhealth_loss += ((80f - body.bloodOxygen) / 600f)
+                                * 0.4f; // but sligtly slower
+                        }
+                    }
+                    if (body.temperature > 42f) {
+                        total_brainhealth_loss += 0.5f;
+                    }
+                    if (body.radiationSickness > 0f) {
+                        total_brainhealth_loss += body.radiationSickness * 0.0005f;// a little more cuz why not
+                    }
+
+                    if (body.TryGetComponent(out Painkillers painkill)) { // speed up unrecoverable overdose death
+                        if (!body.conscious && painkill.actualOpiateReception > 50f && body.energy < 40 && body.bloodOxygen < 30) {
+                            total_brainhealth_loss += (painkill.actualOpiateReception - 40) * 0.015f;
+                        }
+                    }
+                    if (!body.conscious && body.radiationSickness > 90) {
+                        total_brainhealth_loss += 0.3f;
+                    }
+                }
+
+
+
+                if ((!last_standing) && !body.brainDying && body.brainHealth < 100f && body.IsAirBreathable()) { // speed up brain regen if well fed (it shouldnt matter if unconscious
+
+                    float realregenmultiplier = Multiplayer.rules.AdditionalBrainRegen;
+                    if (realregenmultiplier > 0f) {
+                        var hungerBrainregenMultiplier = Mathf.Clamp(body.hunger / 100f, 0, 1.3f) * Mathf.Clamp(body.thirst / 100f, 0, 1.3f) * KM.RemapClamped(body.brainHealth, 100, 70, 0, 1);
+
+                        var finalRegen = realregenmultiplier * hungerBrainregenMultiplier - total_brainhealth_loss * 0.7f;
+                        if (finalRegen > 0) {
+                            body.brainHealth += 0.16f * finalRegen * Time.deltaTime;
+                        }
+                    }
+
+                }
+
+                // red circle is brainDying (blood pressure under 10 and consciousness under 5).
+                // stock DyingFast is 3.5 while that circle is red. plain unconscious stays at normal speed.
+                if (body.consciousness < 19f) {
+
+                    if (
+                        body.brainDying &&
+                        body.lastTimeStepVelocity.magnitude < 7f &&
+                        !body.sleeping &&
+                        is_dying_alone
+                    ) {
+                        // slower than DyingFast while someone else is still alive somewhere
+                        float timespeedup = 1.0f;
+                        if (last_standing) {
+                            timespeedup = 3.5f;
+                        }
+                        if (isLastAlive) {
+                            timespeedup = 10f;
+                        }
+
+                        if (npc.piggybacking_on != null) {
+                            timespeedup = 0;
+                        } else if (body.succesfullyRolledLastStand && body.lastStandTime > 280) {
+                            timespeedup = 0;
+                        }
+
+
+                        { // speedup death from brain death uh
+                            float realmultiplier = timespeedup * Math.Max(Multiplayer.rules.AdditionalHealthDecay, 0f);
+                            if (realmultiplier > 0f) {
+                                var DELTAMULTIPLIED = Time.deltaTime * realmultiplier;
+
+                                if (body.totalBleedSpeed > 0) {
+                                    body.bloodVolume -= body.totalBleedSpeed * DELTAMULTIPLIED;
+                                }
+
+
+                                //OG: Painkillers.Update() V5t4 
+                                if (body.TryGetComponent<Painkillers>(out var pain)) {
+
+                                    if (pain.actualOpiateReception > 30f) {
+                                        body.energy -= pain.actualOpiateReception * 0.0025f * DELTAMULTIPLIED;
+                                    }
+                                }
+
+                                body.brainHealth -= total_brainhealth_loss * DELTAMULTIPLIED;
+
+                            }
+                        }
+                    }
+                } else {
+
+                    { // regen
+                        float realregenmultiplier = Math.Max(Multiplayer.rules.AdditionalHealthRegen, 0f);
+                        if (realregenmultiplier > 0f) {
+                            var REGENDELTAMULTIPLIED = Time.deltaTime * realregenmultiplier;
+
+                            if (!body.brainDying && body.IsAirBreathable()) { // faster brain regen
+                                body.brainHealth += 0.003f * REGENDELTAMULTIPLIED;
+                            }
+
+                            body.hearingLoss = Mathf.Clamp(body.hearingLoss - 0.05f * REGENDELTAMULTIPLIED, 0f, 100f);
+
+                            body.clawHealth = Mathf.Clamp(body.clawHealth + REGENDELTAMULTIPLIED * body.clawGrowthRate * 0.5f, 0f, 100f); // additional 0.5 cuz i dont want it to be too fast
+
+                            body.hungerLimbHealCurrent = body.hungerLimbHealCurrent * realregenmultiplier;
+
+                            if (body.totalBleedSpeed <= 0) {
+                                body.bloodVolume = Mathf.MoveTowards(body.bloodVolume, 100f, REGENDELTAMULTIPLIED * body.bloodRegenSpeed);
+                            }
+
+                            // speed up stamina regen 
+                            if (body.stamina > 60f && ((body.standing && Mathf.Abs(body.moveDir.x) < 0.1f && !npc.exercising) || !body.standing)) {
+                                body.stamina += REGENDELTAMULTIPLIED * 0.5f;
+                            }
+
+
+                        }
+                    }
+
+                }
+            }
+        } else {
+
+            if (body.sleeping)
+                body.WakeUp();
+        }
+
+
+        // disable sleep (profile Enabled opts out of the host DisableSleep force-wake)
+        bool sleepBlocked = Multiplayer.rules.DisableSleep;
+        if (sleepBlocked && body.TryGetNetBody(out NetBody sleepNb) && sleepNb.IsPlayer && sleepNb.plr != null
+            && ProfileConsent.SleepAllowed(sleepNb.plr)) {
+            sleepBlocked = false;
+        }
+        if (sleepBlocked) {
+            if (!body.isCriticallyDying) {
+                if (body.conscious) {
+                    body.energy = Mathf.MoveTowards(body.energy, 100f, Time.deltaTime);
+                } else {
+                    body.energy = Mathf.MoveTowards(body.energy, 100f, Time.deltaTime * 0.25f);
+                }
+            }
+
+            if (body.sleeping)
+                body.WakeUp();
+        }
+    }
+
+    bool doRenderUpdate = false;
+    float animLastGunAngle = 0.0f;
     internal float cprPress = 0;
-    bool lastCpr = false;
+    bool lastCprButtonDown = false;
+    void UpdateVisuals() {
+        if (body == null) return;
+        doRenderUpdate = SharedMain.LocalWorldIsGenerated && SharedMain.WorldInSimRange(GetPosition());
+
+        if (body.standing) {
+            // CPR 与治疗伸手动画
+            {
+                NetBody pacient = null;
+                bool doingHealAnim = doRenderUpdate
+                    && IsPlayer
+                    && plr != null
+                    && plr.BasePlayer != null
+                    && plr.IsInMinigame
+                    && !plr.minigame_targetobject.IsNothing()
+                    && plr.minigame_targetobject.TryGetNetBody(out pacient)
+                    && pacient != null
+                    && pacient.body != null;
+
+                if (doingHealAnim) {
+                    bool attackDown = plr.BasePlayer.ButtonAttack.Value;
+                    float targetHeight = attackDown ? 1f : 0f;
+                    cprPress = Mathf.Lerp(cprPress, targetHeight, Time.deltaTime * CPRHandler.GetPushSpeed(this, pacient, attackDown));
+
+                    body.overrideLookTime = Mathf.Max(body.overrideLookTime, 0.5f);
+                    body.overrideLookPos = pacient.GetPosition();
+                    body.idleTime = 0f;
+                    body.SwitchDirLookAt(body.overrideLookPos);
+
+                    float animProgress = 1f - cprPress;
+
+                    if (CPRHandler.PlayerIsPerformingCPR(plr, out NetBody cprTarget) && cprTarget != null && cprTarget.body != null) {
+                        // 执行 CPR 按压动画
+                        if (cprTarget.body.IsRagdolling() || cprTarget.body.crouching) {
+                            body.crouching = true;
+                        }
+                        body.overrideLookPos += Vector2.up * (-cprPress * 10f);
+                        animProgress *= 0.4f;
+                    } else {
+                        // 非 CPR 的治疗小游戏仅前伸双臂
+                        animProgress = 0.3f;
+                    }
+
+                    if (body.armsAnimator != null) {
+                        if (!lastCprButtonDown) {
+                            body.armsAnimator.StopPlayback();
+                        }
+                        body.armsAnimator.Play("ArmsSquats", -1, animProgress);
+                    }
+                } else {
+                    if (lastCprButtonDown) {
+                        cprPress = 0;
+                        if (body.armsAnimator != null) {
+                            body.armsAnimator.StopPlayback();
+                            body.armsAnimator.Play("Grounded");
+                        }
+                    }
+                }
+                lastCprButtonDown = doingHealAnim;
+            }
+
+            if (doRenderUpdate) {
+                // 指人动作动画
+                if (IsPlayer && plr != null && body.armsAnimator != null) {
+                    if (plr.is_pointingfingerat && !body.armsAnimator.GetBool("gun")) {
+                        if (body.limbs != null && body.limbs.Length > 1 && body.limbs[1] != null
+                            && body.slots != null && body.handSlot >= 0 && body.handSlot < body.slots.Length
+                            && body.slots[body.handSlot] != null) {
+                            //OG: Body.Update
+                            float num21 = body.limbs[1].transform.eulerAngles.z;
+                            if (num21 > 180f) {
+                                num21 -= 360f;
+                            }
+
+                            float num7 = body.isRight ? 1f : -1f;
+
+                            //OG: Body.Update
+                            body.armsAnimator.SetBool("gun", true);
+
+                            float value2 = Mathf.Lerp(animLastGunAngle,
+                                Vector2.SignedAngle(body.transform.right * num7, (plr.is_pointingfingeratTARGET - (Vector2)body.limbs[1].transform.position).normalized) * num7 - num21 * num7,
+                                Time.deltaTime * 8f * body.slots[body.handSlot].armPowerMult
+                            );
+                            body.armsAnimator.SetFloat("gunangle", value2);
+                            animLastGunAngle = value2;
+                        }
+                    } else {
+                        animLastGunAngle = body.armsAnimator.GetFloat("gunangle");
+                    }
+                }
+            }
+        } else if (lastCprButtonDown) {
+            // 倒地或布娃娃状态立刻复位 CPR 进度，避免起身后残留动画状态
+            cprPress = 0;
+            if (body.armsAnimator != null) {
+                body.armsAnimator.StopPlayback();
+                body.armsAnimator.Play("Grounded");
+            }
+            lastCprButtonDown = false;
+        }
+    }
 
 
     public void HearinglossDistortMessage(NetBody yapper, ref string message, ref string chattag) {

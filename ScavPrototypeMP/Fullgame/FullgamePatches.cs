@@ -1476,7 +1476,7 @@ static class BlueHeartMp {
         if (be.GetComponentInParent<BlueHeart>() != null || be.GetComponentInChildren<BlueHeart>(true) != null)
             return true;
         string id = be.id;
-        return !string.IsNullOrEmpty(id) && id.IndexOf("BlueHeart", StringComparison.OrdinalIgnoreCase) >= 0;
+        return !string.IsNullOrEmpty(id) && id.ContainsInsensitive("BlueHeart");
     }
 }
 
@@ -1881,17 +1881,67 @@ static class BlueHeart_MultiplayerPatch {
 }
 
 
+// 无芯片模式下暂停菜单自尽按钮会直接退出/断连而非引爆芯片，同步追加风险提示文案
+[HarmonyPatch]
+static class UnchippedQuitWarning_MultiplayerPatch {
+    static void SetTooltip(PauseHandler pauseHandler = null)
+        => SetTooltip(WorldGeneration.unchipped, pauseHandler);
 
+    static void SetTooltip(bool unchipped, PauseHandler pauseHandler = null, WorldGeneration world = null) {
+        WorldGeneration targetWorld = world != null ? world : WorldGeneration.world;
+        if (targetWorld == null) {
+            return;
+        }
 
+        PauseHandler targetHandler = pauseHandler != null ? pauseHandler : PauseHandler.main;
+        if (targetHandler == null || targetHandler.quitButton == null) {
+            return;
+        }
+        var tooltip = targetHandler.quitButton.GetComponent<UITooltip>();
+        if (tooltip == null) {
+            return;
+        }
 
+        if (targetWorld.biomeOverride == WorldGeneration.OverrideSceneType.Tutorial) {
+            tooltip.tipDesc = "";
+            return;
+        }
 
+        tooltip.tipDesc = unchipped
+            ? Locale.GetOther("pausegiveupdsc") + "\n" + Lang.Get("exitunchippedwarningdsc")
+            : Locale.GetOther("pausegiveupdsc");
+    }
 
+    static IEnumerator SetTooltipDelayed(PauseHandler __instance) {
+        yield return null;
+        SetTooltip(pauseHandler: __instance);
+    }
 
+    [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.SetUnchipped))]
+    [HarmonyPostfix]
+    static void SetUnchippedPostfix(WorldGeneration __instance, bool unchipped) {
+        SetTooltip(unchipped, world: __instance);
+    }
 
+    [HarmonyPatch(typeof(PauseHandler))]
+    static class PauseHandler_Patch {
+        [HarmonyPatch(nameof(PauseHandler.ResetQuitPressed))]
+        [HarmonyPatch(nameof(PauseHandler.Start))]
+        [HarmonyPostfix]
+        static void Postfix(PauseHandler __instance) {
+            if (WorldGeneration.unchipped) {
+                SetTooltip(true, pauseHandler: __instance);
+            }
+        }
 
-
-
-
-
+        // for some reason the other hooks were not enough for the tooltip to update on run start
+        [HarmonyPatch(nameof(PauseHandler.TogglePause))]
+        [HarmonyPostfix]
+        static void TogglePausePostfix() {
+            // ... and also the first time the pause screen is toggled does not work without a delay
+            Util.StartCoroutine(SetTooltipDelayed(PauseHandler.main));
+        }
+    }
+}
 
 #endif

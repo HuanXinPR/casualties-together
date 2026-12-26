@@ -35,33 +35,16 @@
 		<EmbeddedResource Include="assets\casualtiestogether-d.bin" />
 		<EmbeddedResource Include="assets\cooltextshader.bundle" />
 		<EmbeddedResource Include="assets\locale\EN.json" />
-		<EmbeddedResource Include="assets\ui\BanReasonDialog.cclui.json">
-			<LogicalName>BanReasonDialog.cclui.json</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\PlayerProfile.cclui.json">
-			<LogicalName>PlayerProfile.cclui.json</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\PlayerRadial.cclui.json">
-			<LogicalName>PlayerRadial.cclui.json</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\radialWedge.png">
-			<LogicalName>radialWedge.png</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\radialWedgeHover.png">
-			<LogicalName>radialWedgeHover.png</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\radialHub.png">
-			<LogicalName>radialHub.png</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\radialPointer.png">
-			<LogicalName>radialPointer.png</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\MpGamemodes.cclui.json">
-			<LogicalName>MpGamemodes.cclui.json</LogicalName>
-		</EmbeddedResource>
-		<EmbeddedResource Include="assets\ui\MpGamemodeMaps.cclui.json">
-			<LogicalName>MpGamemodeMaps.cclui.json</LogicalName>
-		</EmbeddedResource>
+		<EmbeddedResource Include="assets\ui\BanReasonDialog.cclui.json" />
+		<EmbeddedResource Include="assets\ui\PlayerProfile.cclui.json" />
+		<EmbeddedResource Include="assets\ui\PlayerRadial.cclui.json" />
+		<EmbeddedResource Include="assets\ui\SlotSave.cclui.json" />
+		<EmbeddedResource Include="assets\ui\radialWedge.png" />
+		<EmbeddedResource Include="assets\ui\radialWedgeHover.png" />
+		<EmbeddedResource Include="assets\ui\radialHub.png" />
+		<EmbeddedResource Include="assets\ui\radialPointer.png" />
+		<EmbeddedResource Include="assets\ui\MpGamemodes.cclui.json" />
+		<EmbeddedResource Include="assets\ui\MpGamemodeMaps.cclui.json" />
 		<EmbeddedResource Include="assets\locale\es-ES.json" />
 		<EmbeddedResource Include="assets\locale\ko-KR.json" />
 		<EmbeddedResource Include="assets\locale\ru-RU.json" />
@@ -121,6 +104,11 @@
 		<EmbeddedResource Include="assets\textures\star_yellow.png" />
 		<EmbeddedResource Include="assets\textures\steam.png" />
 		<EmbeddedResource Include="assets\textures\voicechaticon.png" />
+		<EmbeddedResource Include="assets\textures\voicechaticon0.png" />
+		<EmbeddedResource Include="assets\textures\voicechaticon1.png" />
+		<EmbeddedResource Include="assets\textures\voicechaticon2.png" />
+		<EmbeddedResource Include="assets\textures\voicechaticon3.png" />
+		<EmbeddedResource Include="assets\textures\voicechaticon4.png" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -185,9 +173,6 @@
 		</Reference>
 		<Reference Include="Unity.2D.Tilemap.Extras">
 			<HintPath>$(GameManagedDir)\Unity.2D.Tilemap.Extras.dll</HintPath>
-		</Reference>
-		<Reference Include="Unity.Mathematics">
-			<HintPath>$(GameManagedDir)\Unity.Mathematics.dll</HintPath>
 		</Reference>
 		<Reference Include="Unity.RenderPipelines.Core.Runtime">
 			<HintPath>$(GameManagedDir)\Unity.RenderPipelines.Core.Runtime.dll</HintPath>
@@ -288,7 +273,7 @@
 		</Reference>
 	</ItemGroup>
 
-	<!-- 默认直接复用仓库预编译的 Native\TogetherSteamIo.dll；仅当显式传入 -p:RebuildNativeSteamIo=true 且存在 VS2022 vcvars64.bat 时重编 -->
+	<!-- 默认直接复用仓库预编译的 Steam\Native\TogetherSteamIo.dll；仅当显式传入 -p:RebuildNativeSteamIo=true 且存在 VS2022 vcvars64.bat 时重编 -->
 	<Target Name="BuildSteamIo" BeforeTargets="BeforeBuild" Condition="'$(RebuildNativeSteamIo)' == 'true'">
 		<PropertyGroup>
 			<_VcVars64 Condition="Exists('C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
@@ -297,11 +282,11 @@
 			<_VcVars64 Condition="'$(_VcVars64)' == '' and Exists('C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat')">C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat</_VcVars64>
 		</PropertyGroup>
 		<Warning Condition="'$(_VcVars64)' == ''" Text="RebuildNativeSteamIo=true was requested, but VS2022 vcvars64.bat was not found; skipping native rebuild." />
-		<Exec Condition="'$(_VcVars64)' != ''" WorkingDirectory="$(MSBuildProjectDirectory)\Native" Command="cmd /c &quot;call &quot;$(_VcVars64)&quot; &amp;&amp; cl /nologo /O2 /LD /W3 /Fo&quot;$(MSBuildProjectDirectory)\Native\TogetherSteamIo.obj&quot; TogetherSteamIo.c /link /OUT:&quot;$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll&quot;&quot;" />
+		<Exec Condition="'$(_VcVars64)' != ''" WorkingDirectory="$(MSBuildProjectDirectory)\Steam\Native" Command="cmd /c &quot;call &quot;$(_VcVars64)&quot; &amp;&amp; cl /nologo /O2 /LD /W3 /Fo&quot;$(MSBuildProjectDirectory)\Steam\Native\TogetherSteamIo.obj&quot; TogetherSteamIo.c /link /OUT:&quot;$(MSBuildProjectDirectory)\Steam\Native\TogetherSteamIo.dll&quot;&quot;" />
 	</Target>
 
 	<ItemGroup>
-		<None Include="Native\TogetherSteamIo.dll" Link="TogetherSteamIo.dll" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="Steam\Native\TogetherSteamIo.dll" Link="TogetherSteamIo.dll" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 
 	<Target Name="GenerateBuildInfo" BeforeTargets="CoreCompile">
@@ -320,7 +305,7 @@
 		</ItemGroup>
 		<Copy SourceFiles="@(BuildOutputFiles)" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(LibraryFiles)" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" />
-		<Copy SourceFiles="$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\Native\TogetherSteamIo.dll')" />
+		<Copy SourceFiles="$(MSBuildProjectDirectory)\Steam\Native\TogetherSteamIo.dll" DestinationFolder="$(ModPluginOutputDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildProjectDirectory)\Steam\Native\TogetherSteamIo.dll')" />
 	</Target>
 
 </Project>

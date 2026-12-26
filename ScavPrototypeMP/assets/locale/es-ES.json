@@ -788,5 +788,12 @@
   "casualtiestogether_rule_name_AllowGloballyBannedPlayers": "Permitir jugadores vetados globalmente",
   "casualtiestogether_setting_general_banlist": "Activar lista global de vetos",
   "casualtiestogether_setting_general_highpriority": "Prioridad alta del proceso",
-  "casualtiestogether_setting_general_highpriority_desc": "Requiere reiniciar para surtir efecto."
+  "casualtiestogether_setting_general_highpriority_desc": "Requiere reiniciar para surtir efecto.",
+  "casualtiestogether_setting_ui_showvoicechatoverheadself": "Ocultar icono de voz propio sobre el jugador",
+  "casualtiestogether_gameset_casualtiestogether_hug": "MP Abrazar",
+  "casualtiestogether_gameset_teammatelist": "MP Lista de compañeros",
+  "casualtiestogether_medicallogs": "Registros médicos",
+  "casualtiestogether_exitunchippedwarningdsc": "<color=red>ADVERTENCIA: Esto saldrá al menú o te desconectará, ya que no tienes chip.</color>",
+  "casualtiestogether_cclmissing": "No se encontró CUCoreLib",
+  "casualtiestogether_ccloutdated": "CUCoreLib está desactualizado"
 }

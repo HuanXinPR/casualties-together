@@ -54,9 +54,12 @@ public static class PreRunScript_StartRun_MultiplayerPatch {
 
 [HarmonyPatch(typeof(PreRunScript), nameof(PreRunScript.LoadRun))]
 public static class PreRunScript_LoadRun_MultiplayerPatch {
-    static bool Prefix(PreRunScript __instance) {
+    static bool Prefix(PreRunScript __instance, string fileName) {
         if (!LobbyHostTransfer.AllowRun(true)) return false;
         if (Net.IsRunning) {
+            if (!Net.IsClient) {
+                SavesystemPatch.SelectSlotFromSavePath(fileName);
+            }
 #if FULLGAME
             // continue: skip char select, load saved run immediately
             CharacterSelectWait.OnStartOrLoadClicked(loadSave: true);
@@ -1285,6 +1288,10 @@ public static class WorldGeneration_GenerateWorld_MultiplayerPatch {
 internal static class LayerExitWhenHostDead {
     private static bool saveBusy;
 
+    internal static void ClearSaveBusy() {
+        saveBusy = false;
+    }
+
     public static void Register() {
         ServerMain.ServerCustomCommandsDict["layer_continue"] = (plr, cmd, args) => {
             Accept(plr, save: false);
@@ -1415,7 +1422,11 @@ internal static class WorldGeneration_Update_DeadHostExitPanel {
 
 [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.SaveAndExit))]
 public static class WorldGenerationSaveAndExitPatch {
+    static bool _commit;
+
     public static bool Prefix(WorldGeneration __instance) {
+        if (_commit)
+            return true;
         if (Net.IsRunning) {
             if (PlayerCamera.main?.body != null) {
                 PlayerCamera.main.body.forceWalk = false;
@@ -1429,8 +1440,23 @@ public static class WorldGenerationSaveAndExitPatch {
                 PlayerCamera.main?.DoAlert(Lang.Get("wait_for_host"));
                 return false;
             }
+            if (Net.IsDedicatedServer || Plugin.cmd_start__is_dedicated_server || !SavesystemPatch.UsesSlotLayout)
+                return true;
+            if (SlotSaveMenu.IsOpenOrSaving)
+                return false;
+            if (SlotSaveMenu.Open(__instance))
+                return false;
         }
         return true;
+    }
+
+    internal static void RunOriginal(WorldGeneration world) {
+        _commit = true;
+        try {
+            world.SaveAndExit();
+        } finally {
+            _commit = false;
+        }
     }
 }
 

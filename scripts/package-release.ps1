@@ -57,7 +57,7 @@ foreach ($dllName in $runtimeDllNames) {
     }
 }
 
-$nativeSteamIoDll = Join-Path $repoRoot "ScavPrototypeMP" "Native" "TogetherSteamIo.dll"
+$nativeSteamIoDll = Join-Path $repoRoot "ScavPrototypeMP" "Steam" "Native" "TogetherSteamIo.dll"
 if (-not (Test-Path -LiteralPath $nativeSteamIoDll)) {
     throw "Required native Steam IO dependency missing: '$nativeSteamIoDll'."
 }

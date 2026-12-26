@@ -187,7 +187,9 @@ public static class UIMainMenu {
     }
 
 
-    // 已移除内置外观替换子系统及其外部核心库门禁依赖，联机主按钮直接保持可用状态
+    // 仅保留 CUCoreLib 插件 GUID 供服务器浏览器过滤依赖项；联机主按钮不依赖 CUCoreLib 门禁，始终可用
+    public const string CoreLibPluginGuid = "net.cucorelib";
+
     internal static void ApplyMpMenuButton(bool open) {
         if (UIManager.MP_MENU_BUTTON == null) {
             return;
@@ -295,15 +297,17 @@ public static class UIMainMenu {
                     GUI.DrawTexture(rect, CoopModAssets.cross.texture, ScaleMode.StretchToFill, true, 1, Color.red, 0, 0);
                 }
             }
-            if (Voicechat.VCRULE_enabled && plr.vc_output != null && CoopModAssets.voicechaticon != null) {
+            if (Voicechat.VCRULE_enabled && plr.vc_output != null) {
                 var voicechat_transp_color = plr.vc_output.CalculateVoiceChatIconColor(out var realcurvcvol);
                 if (realcurvcvol > 0 || (plr.IsLocal && Voicechat.IS_RECORDING)) {
-
-                    GUI.color = voicechat_transp_color;
-
-                    GUILayout.Label(CoopModAssets.voicechaticon.texture, GUILayout.Width(textsize.y), GUILayout.Height(textsize.y));
-
-                    GUI.color = Color.white;
+                    var vcSprite = plr.vc_output.CalculateVoiceChatIconSprite(0, out _) ?? CoopModAssets.voicechaticon;
+                    if (vcSprite != null && vcSprite.texture != null) {
+                        GUI.color = voicechat_transp_color;
+                        GUILayout.Label(vcSprite.texture, GUILayout.Width(textsize.y), GUILayout.Height(textsize.y));
+                        GUI.color = Color.white;
+                    } else {
+                        GUILayout.Space(textsize.y);
+                    }
                 } else {
                     GUILayout.Space(textsize.y);
                 }
@@ -2126,8 +2130,11 @@ public static class UIMainMenu {
 
                     GUI.skin.label.alignment = TextAnchor.UpperRight;
                     GUILayout.Label(Lang.Get("mmct_plr_vc_vol"));
-                    plr.vc_output.custom_volume_set = GUILayout.HorizontalSlider(plr.vc_output.custom_volume_set, 0, 2, GUILayout.MaxWidth(r.width * 0.4f)
-                        );
+                    var value = GUILayout.HorizontalSlider(plr.vc_output.custom_volume_set, 0, 2, GUILayout.MaxWidth(r.width * 0.4f));
+                    if (value >= 0.985f && value <= 1.015f) {
+                        value = 1f;
+                    }
+                    plr.vc_output.custom_volume_set = value;
 
                 }
             }

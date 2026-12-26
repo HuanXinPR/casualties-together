@@ -18,6 +18,15 @@ namespace Together {
 
         public readonly static string AssetsPrefix = "Together.assets.";
 
+        public static string ReadResourceString(string name) {
+            byte[] buffer = ReadResource(name);
+            if (buffer == null) {
+                Plugin.log?.LogError($"Embedded {name} was not found.");
+                return null;
+            }
+            return Encoding.UTF8.GetString(buffer);
+        }
+
         public static byte[] ReadResource(string name) {
             if (_cachedResources.TryGetValue(name, out byte[] buf)) {
                 return buf;
@@ -33,7 +42,7 @@ namespace Together {
                     _cachedResources[name] = buffer;
                     return buffer;
                 } else {
-                    Plugin.log.LogError($"Failed to load embedded resource: {resourceName}");
+                    Plugin.log?.LogError($"Failed to load embedded resource: {resourceName}");
                 }
             }
             return null;
@@ -68,10 +77,18 @@ namespace Together {
             if (byt != null) {
                 Texture2D texture = new Texture2D(2, 2);
                 texture.name = name;
-                ImageConversion.LoadImage(texture, byt);
+                if (!ImageConversion.LoadImage(texture, byt)) {
+                    Plugin.log?.LogError($"Failed to decode embedded sprite: {name}");
+                    UnityEngine.Object.Destroy(texture);
+                    return null;
+                }
                 texture.filterMode = FilterMode.Point; // nearest neighbor
 
                 Sprite sprite = Util.CreateSprite(texture, pixelsPerUnit);
+                if (sprite == null) {
+                    UnityEngine.Object.Destroy(texture);
+                    return null;
+                }
                 sprite.name = name;
 
                 _cachedSprites[name] = sprite;
@@ -127,6 +144,11 @@ namespace Together {
         public static Sprite healicon;
         public static Sprite circlething;
         public static Sprite voicechaticon;
+        public static Sprite voicechaticon0;
+        public static Sprite voicechaticon1;
+        public static Sprite voicechaticon2;
+        public static Sprite voicechaticon3;
+        public static Sprite voicechaticon4;
 
         public static Sprite cpr_button_icon;
 
@@ -162,6 +184,12 @@ namespace Together {
             circlething = LoadSprite("circlething.png");
 
             voicechaticon = LoadSprite("voicechaticon.png");
+            // 缺失任一分级语音图标时回退到基础 voicechaticon，避免渲染空引用
+            voicechaticon0 = LoadSprite("voicechaticon0.png") ?? voicechaticon;
+            voicechaticon1 = LoadSprite("voicechaticon1.png") ?? voicechaticon;
+            voicechaticon2 = LoadSprite("voicechaticon2.png") ?? voicechaticon;
+            voicechaticon3 = LoadSprite("voicechaticon3.png") ?? voicechaticon;
+            voicechaticon4 = LoadSprite("voicechaticon4.png") ?? voicechaticon3 ?? voicechaticon;
 
             healicon = LoadSprite("healicon.png");
             alttab = LoadSprite("alttab.png");

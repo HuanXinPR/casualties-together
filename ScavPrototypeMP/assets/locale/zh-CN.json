@@ -788,5 +788,12 @@
   "casualtiestogether_rule_name_AllowGloballyBannedPlayers": "允许全局封禁玩家加入",
   "casualtiestogether_setting_general_banlist": "启用全局封禁名单",
   "casualtiestogether_setting_general_highpriority": "高进程优先级",
-  "casualtiestogether_setting_general_highpriority_desc": "需要重启游戏后生效。"
+  "casualtiestogether_setting_general_highpriority_desc": "需要重启游戏后生效。",
+  "casualtiestogether_setting_ui_showvoicechatoverheadself": "隐藏自身头顶语音图标",
+  "casualtiestogether_gameset_casualtiestogether_hug": "多人模式：拥抱",
+  "casualtiestogether_gameset_teammatelist": "多人模式：队友列表",
+  "casualtiestogether_medicallogs": "医疗日志",
+  "casualtiestogether_exitunchippedwarningdsc": "<color=red>警告：由于你未植入芯片，此操作将直接返回主菜单或断开连接。</color>",
+  "casualtiestogether_cclmissing": "未找到 CUCoreLib",
+  "casualtiestogether_ccloutdated": "CUCoreLib 版本过旧"
 }

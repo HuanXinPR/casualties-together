@@ -2032,6 +2032,11 @@ public class ServerMain : MonoBehaviour {
         reader = reader.DecompressReader();
         reader.Get(out ClientToServer_NetBodySyncPacket pack);
 
+        // 拦截含 NaN/Infinity 的异常位姿包，防止污染服务端物理状态并广播给其他客户端（PR #134）
+        if (!pack.pos.IsFinite() || !pack.targetLookPos.IsFinite() || !((Vector2)pack.velocity).IsFinite()) {
+            return;
+        }
+
         if (Util.IsWorldGenerated()) {
             if (ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var pb)) {
                 if (!plr.IsLocal) {

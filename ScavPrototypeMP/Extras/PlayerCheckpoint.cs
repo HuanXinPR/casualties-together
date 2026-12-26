@@ -43,6 +43,8 @@ public static class PlayerCheckpoint {
             SavesystemPatch.WriteDebugWorld();
         if (players.Count == 0)
             return;
+        if (SavesystemPatch.UsesSlotLayout && !SavesystemPatch.SlotArmed)
+            return;
         if (_cursor >= players.Count)
             _cursor = 0;
 
@@ -53,7 +55,7 @@ public static class PlayerCheckpoint {
                 continue;
             _cursor = i + 1;
             WriteOne(plr, false);
-            if (!File.Exists(Path.Combine(SavesystemPatch.SessionSaveFolder, SavesystemPatch.mpsaveheaderfile)))
+            if (!File.Exists(SavesystemPatch.HeaderPath(SavesystemPatch.SessionSaveFolder)))
                 WriteRules(true);
             return;
         }
@@ -62,12 +64,15 @@ public static class PlayerCheckpoint {
     public static bool HasPlayerFile(ScavPlayer plr) {
         if (plr == null)
             return false;
-        return File.Exists(Path.Combine(Folder(plr), "save.sv"));
+        string path = SavesystemPatch.ResolvePlayerFile(plr);
+        return !string.IsNullOrEmpty(path) && File.Exists(path);
     }
 
     // called before RegenerateWorld, while biomeDepth is still the layer they just finished.
     public static void WriteLayerTransition() {
         if (!Net.IsRunning || !Net.IsServer)
+            return;
+        if (SavesystemPatch.UsesSlotLayout && !SavesystemPatch.SlotArmed)
             return;
         foreach (var plr in ScavPlayer.BodyToPlayerDict.Values) {
             if (plr == null || plr.body == null)
@@ -86,26 +91,24 @@ public static class PlayerCheckpoint {
             return;
 
         _writing = true;
-        var previousPath = SavesystemPatch.savedatapathreplacement;
-        var folder = Folder(plr);
+        var dest = SavesystemPatch.PlayerSavePath(plr);
         try {
-            Directory.CreateDirectory(folder);
-            // read before WriteForced replaces the file
+            // read before WriteSaveForBody replaces the file
             TryReadSpecies(plr.GetPersistentId(), out string keepSpecies, out int keepSlot);
-            SavesystemPatch.savedatapathreplacement = folder;
-            SaveSystem_SaveGame_MultiplayerPatch.WriteForced(plr.body);
+            SavesystemPatch.WriteSaveForBody(dest, plr.body);
             if (!nextLayer && WorldGeneration.world != null)
-                StoreCurrentBiome(folder, WorldGeneration.world.biomeDepth);
+                StoreCurrentBiome(dest, WorldGeneration.world.biomeDepth);
             if (!string.IsNullOrEmpty(keepSpecies))
-                StampSpecies(folder, keepSpecies, keepSlot);
+                StampSpecies(dest, keepSpecies, keepSlot);
         } catch (Exception e) {
             log.error($"PlayerCheckpoint.WriteOne {plr}\n{e}");
         } finally {
             // biome and species rewrites replace the file. the chip is written after those, even if one of them threw.
             RememberChip(plr.GetPersistentId(), plr.unchipped);
-            if (plr.IsLocal)
-                CopyHostFlag(folder);
-            SavesystemPatch.savedatapathreplacement = previousPath;
+            if (plr.IsLocal && !SavesystemPatch.UsesSlotLayout && !string.IsNullOrEmpty(dest))
+                CopyHostFlag(Path.GetDirectoryName(dest));
+            else if (plr.IsLocal)
+                WorldSpawn.Stamp();
             _writing = false;
         }
     }
@@ -117,29 +120,21 @@ public static class PlayerCheckpoint {
             return false;
         if (plr.ServerPlayerState != null && plr.ServerPlayerState.loaded_save)
             return false;
-        var folder = Folder(plr);
-        if (!File.Exists(Path.Combine(folder, "save.sv")))
+        var file = SavesystemPatch.ResolvePlayerFile(plr);
+        if (string.IsNullOrEmpty(file) || !File.Exists(file))
             return false;
         if (PlayerCamera.main == null)
             return false;
 
         var snap = WorldRunSnapshot.Capture();
         var pos = plr.body.transform.position;
-        var previousPath = SavesystemPatch.savedatapathreplacement;
         var camera = PlayerCamera.main;
         var previousBody = camera.body;
         BeginGearCapture();
         try {
-            SavesystemPatch.savedatapathreplacement = folder;
             SaveSystem.loadedRun = true;
-            SaveSystem_HasSave_MultiplayerPatch.force = true;
             camera.body = plr.body;
-            SavesystemPatch.PinFolder(folder);
-            try {
-                SaveSystem_LoadGame_MultiplayerPatch.ForceLoad();
-            } finally {
-                SavesystemPatch.UnpinFolder();
-            }
+            SavesystemPatch.LoadSaveForBody(file, plr.body);
 
             // stock leaves a second item for the same slot loose at this spot. the spawn move does not bring those along.
             EndGearCapture(plr);
@@ -162,6 +157,7 @@ public static class PlayerCheckpoint {
             return true;
         } catch (Exception e) {
             log.error($"PlayerCheckpoint.TryLoadBodyOnly {plr}\n{e}");
+            camera.body = previousBody;
             return false;
         } finally {
             EndGearCapture(plr);
@@ -172,8 +168,6 @@ public static class PlayerCheckpoint {
             if (WorldGeneration.world != null && WorldGeneration.world.isMercRun)
                 ApplyMercScarfRecipe();
             ApplyLocalCraftMarkers();
-            SaveSystem_HasSave_MultiplayerPatch.force = false;
-            SavesystemPatch.savedatapathreplacement = previousPath;
             camera.body = previousBody;
         }
     }
@@ -220,22 +214,27 @@ public static class PlayerCheckpoint {
             return;
         _species[persistentId] = species;
         _speciesSlot[persistentId] = slot;
-        StampSpecies(Path.Combine(SavesystemPatch.SessionSaveFolder, persistentId), species, slot);
+        StampSpecies(FileFor(persistentId), species, slot);
     }
 
-    // 房主迁移落地会替换整个检查点目录，必须清空内存物种、芯片与蓝图缓存以强制从新存档盘重读
-    public static void OnHostTransferInstalled() {
+    // 切换存档槽位或新开局时清空内存物种、芯片与蓝图缓存，避免跨槽位串用旧状态
+    internal static void ClearCaches() {
         _species.Clear();
         _speciesSlot.Clear();
         _chip.Clear();
         _blueprints.Clear();
     }
 
+    // 房主迁移落地会替换整个检查点目录，必须清空内存物种、芯片与蓝图缓存以强制从新存档盘重读
+    public static void OnHostTransferInstalled() {
+        ClearCaches();
+    }
+
     public static void RememberChip(string persistentId, bool unchipped) {
         if (string.IsNullOrEmpty(persistentId))
             return;
         _chip[persistentId] = unchipped;
-        StampChip(Path.Combine(SavesystemPatch.SessionSaveFolder, persistentId), unchipped);
+        StampChip(FileFor(persistentId), unchipped);
     }
 
     public static void RestoreChip(ScavPlayer plr) {
@@ -255,7 +254,7 @@ public static class PlayerCheckpoint {
             return false;
         if (_chip.TryGetValue(persistentId, out unchipped))
             return true;
-        if (!ReadChipFile(Path.Combine(SavesystemPatch.SessionSaveFolder, persistentId), out unchipped))
+        if (!ReadChipFile(FileFor(persistentId), out unchipped))
             return false;
         _chip[persistentId] = unchipped;
         return true;
@@ -270,7 +269,7 @@ public static class PlayerCheckpoint {
             _speciesSlot.TryGetValue(persistentId, out slot);
             return true;
         }
-        if (!ReadSpeciesFile(Path.Combine(SavesystemPatch.SessionSaveFolder, persistentId), out species, out slot))
+        if (!ReadSpeciesFile(FileFor(persistentId), out species, out slot))
             return false;
         _species[persistentId] = species;
         _speciesSlot[persistentId] = slot;
@@ -279,30 +278,33 @@ public static class PlayerCheckpoint {
 
     // the first-craft payout is per player. the stock recipe flags in the file are one global table.
     internal static void StampCrafted(string folder, List<int> crafted) {
+        var path = AsSaveFile(folder);
+        StampCraftedFile(path, crafted);
+    }
+    internal static void StampCraftedFile(string filePath, List<int> crafted) {
         if (crafted == null)
             return;
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
             return;
         try {
-            var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
+            var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(filePath)));
             var arr = new JArray();
             for (int i = 0; i < crafted.Count; i++)
                 arr.Add(crafted[i]);
             root["craftedBefore"] = arr;
-            File.WriteAllBytes(path, SaveSystem.Zip(root.ToString(Newtonsoft.Json.Formatting.None)));
+            File.WriteAllBytes(filePath, SaveSystem.Zip(root.ToString(Newtonsoft.Json.Formatting.None)));
         } catch (Exception e) {
             log.error($"PlayerCheckpoint.StampCrafted\n{e}");
         }
     }
 
-    internal static void ReadCrafted(string folder) {
+    internal static void ReadCrafted(string filePath) {
         if (!Net.IsRunning || !Net.IsServer || PlayerCamera.main == null || PlayerCamera.main.body == null)
             return;
         if (!PlayerCamera.main.body.TryGetNetBody(out NetBody nb) || nb == null || !nb.IsPlayer)
             return;
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(filePath);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return;
         JArray arr;
         try {
@@ -374,8 +376,8 @@ public static class PlayerCheckpoint {
     }
 
     static void StampChip(string folder, bool unchipped) {
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(folder);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return;
         try {
             var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
@@ -388,8 +390,8 @@ public static class PlayerCheckpoint {
 
     static bool ReadChipFile(string folder, out bool unchipped) {
         unchipped = false;
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(folder);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return false;
         try {
             var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
@@ -403,8 +405,8 @@ public static class PlayerCheckpoint {
     }
 
     static void StampSpecies(string folder, string species, int slot) {
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(folder);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return;
         try {
             var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
@@ -419,8 +421,8 @@ public static class PlayerCheckpoint {
     static bool ReadSpeciesFile(string folder, out string species, out int slot) {
         species = null;
         slot = 0;
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(folder);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return false;
         try {
             var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
@@ -432,8 +434,24 @@ public static class PlayerCheckpoint {
         }
     }
 
-    static string Folder(ScavPlayer plr) {
-        return Path.Combine(SavesystemPatch.SessionSaveFolder, plr.GetPersistentId());
+    static string AsSaveFile(string folderOrFile) {
+        if (string.IsNullOrEmpty(folderOrFile))
+            return folderOrFile;
+        if (folderOrFile.EndsWith(".sv", StringComparison.OrdinalIgnoreCase))
+            return folderOrFile;
+        return Path.Combine(folderOrFile, "save.sv");
+    }
+
+    static string FileFor(string persistentId) {
+        string path = SavesystemPatch.FileForPersistentId(persistentId);
+        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            return path;
+        if (!string.IsNullOrEmpty(persistentId)) {
+            string legacy = Path.Combine(Application.persistentDataPath, "mp_save", persistentId, "save.sv");
+            if (File.Exists(legacy))
+                return legacy;
+        }
+        return path;
     }
 
     static void CopyHostFlag(string folder) {
@@ -447,8 +465,8 @@ public static class PlayerCheckpoint {
 
     // SaveGame stores biomeDepth + 1. a mid-layer tick wants the layer they are standing on.
     static void StoreCurrentBiome(string folder, int biomeDepth) {
-        var path = Path.Combine(folder, "save.sv");
-        if (!File.Exists(path))
+        var path = AsSaveFile(folder);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return;
         var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
         root["biome"] = biomeDepth;
@@ -568,10 +586,11 @@ public static class PlayerCheckpoint {
             dict["LEVEL"] = midlevel;
             dict["RULES"] = Multiplayer.rules;
             dict["MODIFIER"] = midlevel ? (WorldMP.GetLayerModifier()?.modifierIndex ?? -1) : -1;
+            dict["HOST"] = SavesystemPatch.HostSteamId();
             dict["PLRPOS"] = new Dictionary<string, (float, float)>();
             WriteBlueprintList(dict);
             var text = Newtonsoft.Json.JsonConvert.SerializeObject(dict, Newtonsoft.Json.Formatting.Indented);
-            File.WriteAllText(Path.Combine(SavesystemPatch.SessionSaveFolder, SavesystemPatch.mpsaveheaderfile), text);
+            File.WriteAllText(Path.Combine(SavesystemPatch.SessionSaveFolder, SavesystemPatch.HeaderName), text);
         } catch (Exception e) {
             log.error($"PlayerCheckpoint.WriteRules\n{e}");
         }

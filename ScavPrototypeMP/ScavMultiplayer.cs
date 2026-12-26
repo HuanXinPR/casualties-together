@@ -383,6 +383,13 @@ abstract public class CasualtiesTogetherSingletonWorldOnly : MonoBehaviour { }
 
 
 public class Multiplayer : MonoBehaviour {
+    public static Multiplayer instance;
+    void Awake() {
+        if (instance != null) {
+            throw new Exception("Duplicate");
+        }
+        instance = this;
+    }
 
     public static ulong GAME_FILES_HASH = 0;
     public static bool ExplicitSessionName;
@@ -534,7 +541,7 @@ public class Multiplayer : MonoBehaviour {
         }
 
         if (String.IsNullOrEmpty(Net.MyServerInfo.name)) {
-            Net.MyServerInfo.name = "Expedition " + UIMainMenu.USERINPUT_NAME;
+            Net.MyServerInfo.name = Multiplayer.SanitizeTextInputAllowSpaces("Expedition " + UIMainMenu.USERINPUT_NAME);
             {
 #if RELEASE
                 var s = PlayerPrefs.GetString("KrokoshaMultiplayer_LastMyLobbyName");
@@ -1965,6 +1972,9 @@ S_LerpFactor: {_entityManager.LerpFactor}";
 
                 if (type.IsClass && !type.IsAbstract) {
                     if (type.IsSubclassOf(typeof(CasualtiesTogetherSingleton))) {
+                        if (!LobbyHostTransfer.Enabled && (type == typeof(LobbyHostTransfer) || type == typeof(HostTransferUI))) {
+                            continue;
+                        }
 #if DEBUG
                         Plugin.log.LogInfo($"DEV: Found Singleton to add: {type.Name}");
 #endif

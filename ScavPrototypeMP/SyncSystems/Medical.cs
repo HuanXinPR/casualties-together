@@ -1683,7 +1683,6 @@ public static class PlayerCamera_ToggleWoundView_MultiplayerPatch {
 
         if (looking_at_someone_else) {
             if (b.TryGetNetBody(out var nb)) {
-                wv.nameText.text = nb.bodyName;
                 // this line used to be "PEER ID: n". the name is more useful there.
                 wv.bodyStatText.text = WoundViewName(nb);
 
@@ -2460,7 +2459,9 @@ public static class Limb_ImpactDamage_MultiplayerPatch {
 
 
                 if (force > body.jumpSpeed * 1.66f) {
-                    body.DoFurTuft();
+                    if (__instance.GetOrAddComponent<AnyDataContainerComponent>().SimpleCooldown("tuft", 0.4f)) {
+                        body.DoFurTuft();
+                    }
                 }
                 if (force > UnityEngine.Random.Range(body.jumpSpeed * 1.55f, body.jumpSpeed * 4.4f) * ((l.muscleHealth < 50f) ? 0.632f : 1f)) {
                     if (force > body.jumpSpeed * 2.6f) {

@@ -13,6 +13,7 @@ using System.Reflection.Emit;
 using Unity.VisualScripting;
 using UnityEngine;
 using KrokV5Optimization;
+using BepInEx.Configuration;
 
 namespace Together;
 
@@ -646,18 +647,43 @@ internal class VoicechatOutput : StreamedAudioOutput {
     public ScavPlayer plr { get; private set; }
     public NetBody npc => plr.netBody;
 
-    public Color CalculateVoiceChatIconColor() {
-        return CalculateVoiceChatIconColor(out var idk);
-    }
-    public Color CalculateVoiceChatIconColor(out float realcurvol) {
-        realcurvol = 0f;
-        if (plr.IsLocal) {
-            realcurvol = Voicechat.my_output_volume;
-        } else {
-            realcurvol = cur_volume_output;
+    public float CalculateVoiceChatVolume() {
+        if (plr == null) {
+            return 0f;
         }
-        var c = (Color)plr.playerColor;
-        return new Color(c.r, c.g, c.b, Mathf.Clamp01(realcurvol + 0.3f));
+        if (plr.IsLocal) {
+            return Voicechat.my_output_volume;
+        }
+        if (Voicechat.IconScaleColorByCustom) {
+            float customScale = plr.vc_output != null ? plr.vc_output.custom_volume_set : custom_volume_set;
+            return cur_volume_output * customScale;
+        }
+        return cur_volume_output;
+    }
+    public Color CalculateVoiceChatIconColor(out float volume) {
+        volume = CalculateVoiceChatVolume();
+        var c = plr != null ? (Color)plr.playerColor : Color.white;
+        return new Color(c.r, c.g, c.b, Mathf.Clamp01(volume + 0.3f));
+    }
+    public Sprite CalculateVoiceChatIconSprite(byte where, out float volume) {
+        volume = CalculateVoiceChatVolume();
+        Sprite sprite;
+        if (volume > Voicechat.IconShowOverdrive) {
+            sprite = CoopModAssets.voicechaticon4;
+        } else if (where == 0 && !Voicechat.IconMenuDynamic) {
+            sprite = CoopModAssets.voicechaticon;
+        } else if (where == 1 && !Voicechat.IconOverheadDynamic) {
+            sprite = CoopModAssets.voicechaticon3;
+        } else {
+            sprite = volume switch {
+                // arbitrary thresholds
+                > .60f => CoopModAssets.voicechaticon3,
+                > .25f => CoopModAssets.voicechaticon2,
+                > .10f => CoopModAssets.voicechaticon1,
+                _ => CoopModAssets.voicechaticon0,
+            };
+        }
+        return sprite ?? CoopModAssets.voicechaticon;
     }
 
     void LateUpdate() {
@@ -820,6 +846,50 @@ public class Voicechat :  CasualtiesTogetherSingleton {
     public static float my_listener_volume = 1.0f;
     [SettingDeclarerThingyFloat(0, 5, "setting_micvol")]
     public static float my_volume = 1.0f; // is controlled from OnGUI in the main component
+    // translation strings say "hide"
+    [SettingDeclarerThingyBool("setting_ui_showvoicechatoverhead")]
+    public static bool icon_overhead_hide_others = false;
+    [SettingDeclarerThingyBool("setting_ui_showvoicechatoverheadself")]
+    public static bool icon_overhead_hide_self = true;
+
+    // 延迟绑定 BepInEx ConfigEntry，防止 Plugin.main 尚未就绪时在静态构造函数中触发 NRE
+    static ConfigEntry<bool> _icon_scale_color_by_custom;
+    static ConfigEntry<float> _icon_show_overdrive;
+    static ConfigEntry<bool> _icon_overhead_dynamic;
+    static ConfigEntry<bool> _icon_menu_dynamic;
+
+    public static ConfigEntry<bool> icon_scale_color_by_custom =>
+        _icon_scale_color_by_custom ??= Plugin.main?.Config?.Bind(
+            "ClientFeatures", "StatusIconVoiceScaleCustom", true,
+            "adjust shown intensity by custom volume set on player");
+    public static ConfigEntry<float> icon_show_overdrive =>
+        _icon_show_overdrive ??= Plugin.main?.Config?.Bind(
+            "ClientFeatures", "StatusIconVoiceShowOverdrive", float.PositiveInfinity,
+            "show special icon if voice volume is above certain level (0.0-1.0, can go up to 2.0 when using custom volume)");
+    public static ConfigEntry<bool> icon_overhead_dynamic =>
+        _icon_overhead_dynamic ??= Plugin.main?.Config?.Bind(
+            "ClientFeatures", "StatusIconVoiceDynamic", true,
+            "in character status in world, icon changes depending on volume in addition to flicker");
+    public static ConfigEntry<bool> icon_menu_dynamic =>
+        _icon_menu_dynamic ??= Plugin.main?.Config?.Bind(
+            "ClientFeatures", "MenuIconVoiceDynamic", false,
+            "in player list in menu, icon changes depending on volume in addition to flicker");
+
+    internal static bool IconScaleColorByCustom => icon_scale_color_by_custom?.Value ?? true;
+    internal static float IconShowOverdrive => icon_show_overdrive?.Value ?? float.PositiveInfinity;
+    internal static bool IconOverheadDynamic => icon_overhead_dynamic?.Value ?? true;
+    internal static bool IconMenuDynamic => icon_menu_dynamic?.Value ?? false;
+
+    static void EnsureVoiceIconConfigBound() {
+        if (Plugin.main?.Config == null) {
+            return;
+        }
+        _ = icon_scale_color_by_custom;
+        _ = icon_show_overdrive;
+        _ = icon_overhead_dynamic;
+        _ = icon_menu_dynamic;
+    }
+
     [SettingDeclarerThingyChoice("setting_micmode", new string[] {
         "setting_micmode_choice_off",
         "setting_micmode_choice_ptt",
@@ -827,6 +897,7 @@ public class Voicechat :  CasualtiesTogetherSingleton {
         "setting_micmode_choice_toggle"
     })]
     public static byte current_microphone_mode = 1; // default: push to talk 
+
     public static bool IsMicModeAlwaysOn() {
         return current_microphone_mode == 2;
     }
@@ -918,6 +989,7 @@ public class Voicechat :  CasualtiesTogetherSingleton {
 
 
     private void Awake() {
+        EnsureVoiceIconConfigBound();
         if (current_microphone == null) { 
             current_microphone = NOMIC;
         }

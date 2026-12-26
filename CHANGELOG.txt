@@ -8,6 +8,18 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
 
 
+ --- 5.5.11 (Patched) --- 26.12.2026 --- Upstream v5.5.9-v5.5.11 Sync (Game 1.1.0 Multi-Slot Saves, VC Icons & CPR Animation) --- 
+- Upstream v5.5.9-v5.5.11 Synchronization (wire-compatible with 1.1.0_MPv5.5.11)
+	Added Casualties: Unknown 1.1.0 compatibility and multi-slot save support with SlotSaveMenu (dual-mode CUCoreLib 1.2.0+ panel with lossless built-in IMGUI fallback), plus fixes for Continue/Start button states, main menu initialization with no MP saves, and dedicated server slot selection
+	Added overhead character voice chat status icons (voicechaticon0..4), always-on/overdrive icon states, self-hide overhead VC icon toggle, and custom per-player VC volume slider snapping near 1.0
+	Added CPR animation (ad10827), pause-menu quit warning for unchipped players, chat Medical Logs label, and MP Hug / Teammate List keybind translations
+	Added NaN/non-finite player pose and velocity packet filtering on server receive (PR #134), default server name sanitization, IP connection toggle fix, and duplicated wound-view username fix
+	Reorganized project layout into Steam/ (including Steam/Native/TogetherSteamIo.*), Init/, Util/, and Test/, unified embedded resource naming under Together.assets.* (03ad233), and updated casualtiestogether-d.bin
+- Patched Branch Hardening & Retained Fixes
+	Kept built-in Skins omitted and zero mandatory CUCoreLib dependency (no CUCoreLib entry in thunderstore_manifest.json; full IMGUI fallback for SlotSaveMenu and all CUCoreUI panels)
+	Preserved dedicated-server non-destructive ForceFreshRun (never calls DeleteMPSave), stripped unused Unity.Burst / AsmResolver references, kept all local singleplayer/Unicode/security guards, and updated all 6 locales (EN / es-ES / ko-KR / ru-RU / zh-CN / zh-TW) to 797 keys with upstream ko-KR (PR #131) & zh-TW (PR #132) polish
+
+
  --- 5.5.8 (Patched) --- 13.12.2026 --- Upstream v5.5.8 + PR #124/#125 Sync & CUCoreLib 1.2.0+ Dual-Mode Bridge --- 
 - Upstream v5.5.8 + PR #124/#125 Synchronization (wire-compatible with 1.0.2_MPv5.5.8)
 	Reworked v4 movement sync & smoothing (client monotonic sync sequence, real-time ignore window, host FixedUpdate drift easing, interpolated standing position with rb.interpolation disabled on clients, and 0.7f velocity lerp) to fix severe movement jitter

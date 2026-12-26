@@ -510,7 +510,7 @@ namespace Together {
 
                     try {
                         bool fallbackModalOpen = !Con.IsConsoleOpen()
-                            && (ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen);
+                            && (ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen || SlotSaveMenu.IsFallbackOpen);
 
                         // 降级 IMGUI 模态弹窗打开时禁用底层菜单、局内 UI 与下拉框控件，防止输入穿透
                         GUI.enabled = !GUILayout_DropdownMenu.isOpen && !fallbackModalOpen;
@@ -529,6 +529,7 @@ namespace Together {
                             try {
                                 ProfileConsent.DrawFallbackDialog();
                                 PlayerProfile.DrawFallbackWindow();
+                                SlotSaveMenu.DrawFallbackWindow();
                             } catch (Exception e) {
                                 log.error("FALLBACK DIALOG UI: " + e.ToString());
                             }
@@ -852,7 +853,7 @@ namespace Together {
             // console used to drop the skin before chat was checked, so the font flipped as soon as the text box lost focus
             bool console = Con.IsConsoleOpen();
             if (!console) {
-                if (HeadlessLaunch.Busy || ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen) {
+                if (HeadlessLaunch.Busy || ProfileConsent.IsFallbackDialogOpen || PlayerProfile.IsFallbackOpen || SlotSaveMenu.IsFallbackOpen) {
                     return true;
                 }
 
@@ -2421,6 +2422,7 @@ namespace Together {
                         || PauseHandler.paused
                         || ProfileConsent.IsFallbackDialogOpen
                         || PlayerProfile.IsFallbackOpen
+                        || SlotSaveMenu.IsFallbackOpen
                         || (PlayerCamera.main != null
                             && PlayerCamera.main.craftingPanel != null
                             && PlayerCamera.main.craftingPanel.activeSelf
@@ -2603,7 +2605,8 @@ namespace Together {
                     || UIBullshit.IS_CURSOR_OVERLAPPING
                     || Chat.MouseIsInteractingWithScrollbar()
                     || ProfileConsent.IsFallbackDialogOpen
-                    || PlayerProfile.IsFallbackOpen;
+                    || PlayerProfile.IsFallbackOpen
+                    || SlotSaveMenu.IsFallbackOpen;
             }
         }
     }

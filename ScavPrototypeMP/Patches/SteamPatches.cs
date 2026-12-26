@@ -42,6 +42,11 @@ static class SteamManager_Awake_MultiplayerPatch {
         if (Plugin.FORCE_NO_STEAM) {
             return false;
         }
+        try {
+            KSteam.CheckSteam();
+        } catch (Exception e) {
+            Plugin.log?.LogWarning($"SteamManager.Awake CheckSteam failed: {e}");
+        }
         return true;
     }
 }
